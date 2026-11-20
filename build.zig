@@ -71,7 +71,7 @@ pub fn build(b: *std.Build) void {
         .optimize = .ReleaseFast,
         .link_libc = !target.result.cpu.arch.isWasm(),
     });
-    orchardvg.addIncludePath(b.path("lib/gl2/include"));
+    orchardvg.addIncludePath(b.path("gl2/include"));
 
     const test_step = b.step("test-orchardvg", "Test OrchardVG with a headless EGL framebuffer");
     if (b.graph.host.result.os.tag == .linux) {
@@ -87,10 +87,10 @@ pub fn build(b: *std.Build) void {
             .optimize = .ReleaseSafe,
             .link_libc = true,
         });
-        test_renderer.addIncludePath(b.path("lib/gl2/include"));
+        test_renderer.addIncludePath(b.path("gl2/include"));
         tests_module.addImport("orchardvg", test_renderer);
-        tests_module.addIncludePath(b.path("lib/gl2/include"));
-        tests_module.addCSourceFile(.{ .file = b.path("lib/gl2/src/glad.c"), .flags = &.{} });
+        tests_module.addIncludePath(b.path("gl2/include"));
+        tests_module.addCSourceFile(.{ .file = b.path("gl2/src/glad.c"), .flags = &.{} });
         tests_module.linkSystemLibrary("GL", .{});
         tests_module.linkSystemLibrary("EGL", .{});
         const tests = b.addTest(.{ .root_module = tests_module });
@@ -121,8 +121,8 @@ pub fn build(b: *std.Build) void {
     orchard.addImport("orchardvg", orchardvg);
 
     if (!target.result.cpu.arch.isWasm()) {
-        orchard.addIncludePath(b.path("lib/gl2/include"));
-        orchard.addCSourceFile(.{ .file = b.path("lib/gl2/src/glad.c"), .flags = &.{} });
+        orchard.addIncludePath(b.path("gl2/include"));
+        orchard.addCSourceFile(.{ .file = b.path("gl2/src/glad.c"), .flags = &.{} });
         switch (target.result.os.tag) {
             .windows => {
                 b.installBinFile("glfw3.dll", "glfw3.dll");
