@@ -2408,8 +2408,8 @@ yam-infer-type (\ (pattern actual parameters substitutions)
 
    Checked expressions are [type, kind, payload]. In particular, a named call
    records a function index and inferred substitutions, a field access
-   records a field index, and a switch arm records a variant index. Lowering
-   can then work with values and positions rather than repeating name lookup."
+   records a field index, and a switch arm records the variant name used in
+   the enum value."
 
 yam-context
  (\ (environment locals parameters) (# environment locals parameters))
@@ -2915,12 +2915,12 @@ yam-check-enum-body (\ (group context source)
          (yam-checked
           (if (yam-equal? (yam-checked-type value) yam-type-never)
            yam-type-never type)
-          "enum" (# index value)))))))))))
+          "enum" (# (.2 source) value)))))))))))
 
 # "Each switch arm gets its own scope. A payload binding has the declared
    variant's specialized type. The result is the common type of the arms,
    treating Never as compatible with whichever branch can return. Tracking
-   used variant positions detects duplicates and proves exhaustiveness when
+   used variant names detects duplicates and proves exhaustiveness when
    there is no default arm."
 
 yam-check-cases-body (\ (group context type definition cases used result values)
@@ -2941,7 +2941,7 @@ yam-check-cases-body (\ (group context type definition cases used result values)
        (yam-check-cases group context type definition (.1 cases)
         (yam-map-put used (.0 arm) true)
         (yam-type-join result (yam-checked-type value))
-        (# (# index (.1 arm) value) values)))))))))
+        (# (# (.0 arm) (.1 arm) value) values)))))))))
 
 yam-count-list
  (\ (items count) (if (nil? items) count (rec (.1 items) (+ count 1))))
@@ -3433,7 +3433,7 @@ yam-primitive-templates (flatten-to-inner (yam-primitive-templates-at 0))
 
 yam-runtime-both (\ (x y group) (yam-apply (. 0 group) (# x y group)))
 yam-runtime-tag (\ (x group) (yam-apply (. 1 group) (# x group)))
-yam-runtime-kind-name (\ (index group) (yam-apply (. 2 group) (# index group)))
+yam-runtime-kind-name (\ (kind group) (yam-apply (. 2 group) (# kind group)))
 yam-runtime-child (\ (t key group) (yam-apply (. 3 group) (# t key group)))
 yam-runtime-chr (\ (n group) (yam-apply (. 4 group) (# n group)))
 yam-runtime-num (\ (n group) (yam-apply (. 5 group) (# n group)))
@@ -3700,21 +3700,24 @@ yam-runtime-reflect-bindings
 # "The representation at the notebook boundary
 
    Integers and predicates are boxed words here; arrays are inner objects and
-   strings are packed leaves. Public enums pair a numeric tag with their
-   payload. Internal type descriptors use readable string tags instead. Child
+   strings are packed leaves. Enums pair the variant name with their payload.
+   Child
    Type handles share their parent's definition table and change only the
    referenced key."
 
 yam-runtime-both-body (\ (x y group) (also (yam-use-fuel) (if x y false)))
-yam-runtime-tag-body (\ (x group) (also (yam-use-fuel) (load-word (. 0 x) 0)))
+yam-runtime-tag-body (\ (x group) (also (yam-use-fuel) (. 0 x)))
 
-yam-runtime-kind-name-body (\ (index group)
+yam-runtime-kind-name-body (\ (kind group)
  (also (yam-use-fuel)
-  (cond (= index 0) "int" (= index 1) "float" (= index 2) "byte" (= index 3)
-   "string" (= index 4) "list" (= index 5) "dynamic" (= index 6) "type"
-   (= index 7)
-   "struct" (= index 8) "enum" (= index 9) "function" (= index 10) "opaque"
-   true (crash "Unknown type kind"))))
+  (also
+   (assert
+    (yam-array-has?
+     (# "int" "float" "byte" "string" "list" "dynamic" "type" "struct" "enum"
+      "function" "opaque")
+     kind)
+    "Unknown type kind")
+   kind)))
 
 yam-runtime-child-body (\ (t key group) (also (yam-use-fuel) (# (. 0 t) key)))
 yam-runtime-chr-body (\ (n group) (also (yam-use-fuel) (yam-pack-bytes (# n))))
@@ -4471,12 +4474,11 @@ yam-runtime-cast (\ (value type group)
    (. 1 value))))
 
 yam-runtime-check-op (\ (payload env level path group)
- (: tag (yam-runtime-tag (. 0 payload) group)
+ (: op (yam-runtime-tag (. 0 payload) group)
   (: primitives (yam-runtime-ops group)
-   (: _ (yam-runtime-require (and (>= tag 0) (< tag (size primitives)))
-         "Unknown operation" group)
-    (: primitive (. tag primitives)
-     (: op (. 0 primitive)
+   (: entry (yam-map-entry primitives op)
+    (: _ (yam-runtime-require (not-nil? entry) "Unknown operation" group)
+     (: primitive (. 1 entry)
       (: operands (. 1 payload)
        (: _ (yam-runtime-require (= (size operands) (size (. 5 primitive)))
              "Wrong operation argument count" group)
@@ -4530,15 +4532,15 @@ yam-runtime-check-primitive-body (\ (e env level path group)
  (also (yam-use-fuel)
   (: kind (yam-runtime-tag e group)
    (: payload (. 1 e)
-    (cond (= kind 13) (yam-runtime-check-op payload env level path group)
-     (= kind 14)
+    (cond (yam-equal? kind "op") (yam-runtime-check-op payload env level path group)
+     (yam-equal? kind "list")
      (yam-runtime-checked (yam-runtime-list-type payload group)
       (yam-runtime-new (#) group) group)
-     (= kind 15)
+     (yam-equal? kind "type")
      (also (yam-runtime-definition payload group)
       (yam-runtime-checked (yam-runtime-primitive "Type" "type" group)
        (yam-runtime-obj payload group) group))
-     (= kind 16)
+     (yam-equal? kind "to_static")
      (: target (. 0 payload)
       (: value (yam-runtime-check (. 1 payload) env (+ level 1)
                 (yam-string-concat path "0") group)
@@ -4601,7 +4603,7 @@ yam-runtime-reflect-cases (\ (cases captures group-values bound index group)
   (if (= index (size cases)) (#)
    (: arm (. index cases)
     (: scope
-     (if (= (yam-runtime-tag (. 1 arm) group) 0)
+     (if (yam-equal? (yam-runtime-tag (. 1 arm) group) "some")
       (yam-array-append bound (. 1 (. 1 arm)))
       bound)
      (: body
@@ -4613,66 +4615,61 @@ yam-runtime-reflect-cases (\ (cases captures group-values bound index group)
 yam-runtime-reflect-expression-body (\ (e captures group-values bound group)
  (: k (yam-runtime-tag e group)
   (: p (. 1 e)
-   (cond (= k (- 0 2))
-    (: tag (yam-runtime-find (yam-runtime-ops group) (. 0 p) 0 group)
-     (also (yam-runtime-require (>= tag 0) "Missing Op variant" group)
-      (# 13 (# (# tag (#))
-             (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))))
-    (= k (- 0 1))
-    (# 0 (# (. 1 p) (# (. (. 0 p) group-values) group-values)))
-    (= k 0)
-    e (= k 1)
+   (cond (yam-equal? k "$function")
+    (# "value" (# (. 1 p) (# (. (. 0 p) group-values) group-values)))
+    (yam-equal? k "value")
+    e (yam-equal? k "name")
     (if (yam-array-has? bound (. 0 p)) e
      (: entry (yam-array-find-entry captures (. 0 p) 0)
-      (if (< entry 0) e (# 0 (. 1 (. entry captures))))))
-    (= k 2)
+      (if (< entry 0) e (# "value" (. 1 (. entry captures))))))
+    (yam-equal? k "binding")
     (# k
      (# (. 0 p)
       (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
       (yam-runtime-reflect-expression (. 2 p) captures group-values
        (yam-array-append bound (. 0 p))
        group)))
-    (= k 3)
+    (yam-equal? k "if_")
     (# k (yam-runtime-reflect-many p captures group-values bound 0 group))
-    (= k 4)
+    (yam-equal? k "function")
     (# k (yam-runtime-reflect-function p captures group-values bound group))
-    (= k 5)
+    (yam-equal? k "call")
     (# k
      (#
       (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
       (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
-    (= k 6)
+    (yam-equal? k "struct")
     (# k
      (# (. 0 p)
       (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
-    (= k 7)
+    (yam-equal? k "enum")
     (# k
      (# (. 0 p) (. 1 p)
       (yam-runtime-reflect-expression (. 2 p) captures group-values bound group)
      ))
-    (= k 8)
+    (yam-equal? k "field")
     (# k
      (#
       (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
       (. 1 p)))
-    (= k 9)
+    (yam-equal? k "switch")
     (# k
      (#
       (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
       (yam-runtime-reflect-cases (. 1 p) captures group-values bound 0 group)
-      (if (= (yam-runtime-tag (. 2 p) group) 0)
-       (# 0
+      (if (yam-equal? (yam-runtime-tag (. 2 p) group) "some")
+       (# "some"
         (yam-runtime-reflect-expression (. 1 (. 2 p)) captures group-values
          bound group))
        (. 2 p))))
-    (= k 10)
+    (yam-equal? k "block")
     (# k (yam-runtime-reflect-many p captures group-values bound 0 group))
-    (= k 11)
+    (yam-equal? k "expected")
     (# k
      (# (. 0 p)
       (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
      ))
-    (= k 12)
+    (yam-equal? k "functions")
     (: scope (yam-runtime-reflect-binding-names (. 0 p) 0 bound)
      (# k
       (#
@@ -4680,12 +4677,12 @@ yam-runtime-reflect-expression-body (\ (e captures group-values bound group)
         group)
        (yam-runtime-reflect-expression (. 1 p) captures group-values scope
         group))))
-    (= k 13)
+    (yam-equal? k "op")
     (# k
      (# (. 0 p)
       (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
-    (= k 14)
-    e (= k 15) e (= k 16)
+    (yam-equal? k "list")
+    e (yam-equal? k "type") e (yam-equal? k "to_static")
     (# k
      (# (. 0 p)
       (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
@@ -4798,12 +4795,12 @@ yam-runtime-check-body (\ (e env level path group)
   (: _ (yam-runtime-depth level group)
    (: k (yam-runtime-tag e group)
     (: p (. 1 e)
-     (cond (= k 0)
+     (cond (yam-equal? k "value")
       (: _ (yam-runtime-definition (. 0 p) group)
        (yam-runtime-checked (. 0 p) (yam-runtime-obj (. 1 p) group) group))
-      (= k 1)
+      (yam-equal? k "name")
       (yam-runtime-check-name p env group)
-      (= k 2)
+      (yam-equal? k "binding")
       (: v
        (yam-runtime-check (. 1 p) env (+ level 1) (yam-string-concat path "v")
         group)
@@ -4819,7 +4816,7 @@ yam-runtime-check-body (\ (e env level path group)
           (if (yam-runtime-bottom (. 0 v) group) (. 0 v) (. 0 b))
           (# "let" n (. 1 v) (. 1 b))
           group))))
-      (= k 3)
+      (yam-equal? k "if_")
       (: condition
        (yam-runtime-check (. 0 p) env (+ level 1) (yam-string-concat path "c")
         group)
@@ -4837,12 +4834,12 @@ yam-runtime-check-body (\ (e env level path group)
            (if (yam-runtime-bottom (. 0 condition) group) (. 0 condition)
             (yam-runtime-join-type (. 0 yes) (. 0 no) group))
            (# "if"
-            (# "load" (yam-runtime-load (. 1 condition) 0 group)
-             (yam-runtime-lit 0 group))
+            (# "obj-equals" (yam-runtime-load (. 1 condition) 0 group)
+             (yam-runtime-obj "true" group))
             (. 1 yes)
             (. 1 no))
            group)))))
-      (= k 4)
+      (yam-equal? k "function")
       (: f
        (yam-runtime-check-function (# "\\" (. 0 p) (. 1 p)) env (+ level 1)
         (yam-string-concat path "l")
@@ -4853,13 +4850,13 @@ yam-runtime-check-body (\ (e env level path group)
           (yam-runtime-new (yam-array-concat (# (. 3 f)) (. 2 f)) group))
          group)
         group))
-      (= k 5)
+      (yam-equal? k "call")
       (yam-runtime-check-call p env level path group)
-      (= k 6)
+      (yam-equal? k "struct")
       (yam-runtime-check-struct p env level path group)
-      (= k 7)
+      (yam-equal? k "enum")
       (yam-runtime-check-enum p env level path group)
-      (= k 8)
+      (yam-equal? k "field")
       (: v
        (yam-runtime-check (. 0 p) env (+ level 1) (yam-string-concat path "o")
         group)
@@ -4873,22 +4870,22 @@ yam-runtime-check-body (\ (e env level path group)
             (yam-runtime-child (. 0 v) (. 1 (. i (. 1 d))) group)
             (yam-runtime-load (. 1 v) i group)
             group))))))
-      (= k 9)
+      (yam-equal? k "switch")
       (yam-runtime-check-switch p env level path group)
-      (= k 10)
+      (yam-equal? k "block")
       (yam-runtime-check-block p env level path 0
        (yam-runtime-checked (yam-runtime-nothing group)
         (yam-runtime-new (#) group)
         group)
        false group)
-      (= k 11)
+      (yam-equal? k "expected")
       (: _ (yam-runtime-definition (. 0 p) group)
        (: v
         (yam-runtime-check (. 1 p) env (+ level 1) (yam-string-concat path "e")
          group)
         (: _ (yam-runtime-expect (. 0 p) (. 0 v) group)
          (yam-runtime-checked (. 0 p) (. 1 v) group))))
-      (= k 12)
+      (yam-equal? k "functions")
       (yam-runtime-check-functions p env level path group)
       true (yam-runtime-check-primitive e env level path group)))))))
 
@@ -4973,7 +4970,7 @@ yam-runtime-check-enum-body (\ (p env level path group)
           (. 0 v)
           group)
          (yam-runtime-checked (if (yam-runtime-bottom (. 0 v) group) (. 0 v) t)
-          (yam-runtime-new (# (yam-runtime-obj i group) (. 1 v)) group)
+          (yam-runtime-new (# (yam-runtime-obj (. 1 p) group) (. 1 v)) group)
           group))))))))))
 
 yam-runtime-check-block-body (\ (values env level path i result stopped group)
@@ -5001,7 +4998,7 @@ yam-runtime-check-switch-body (\ (p env level path group)
     (: _ (yam-runtime-require (= (. 0 d) "enum") "Switch on non-enum" group)
      (: other (. 2 p)
       (: default
-       (if (= (yam-runtime-tag other group) 0)
+       (if (yam-equal? (yam-runtime-tag other group) "some")
         (yam-runtime-check (. 1 other) env (+ level 1)
          (yam-string-concat path "d")
          group)
@@ -5011,7 +5008,7 @@ yam-runtime-check-switch-body (\ (p env level path group)
          (yam-runtime-check-cases (. 1 p) (size (. 1 p)) (. 0 v) (. 1 d) env
           level path n default (#) group)
          (: _
-          (if (= (yam-runtime-tag other group) 0) (#)
+          (if (yam-equal? (yam-runtime-tag other group) "some") (#)
            (yam-runtime-require (= (size (. 1 cases)) (size (. 1 d)))
             "Non-exhaustive switch" group))
           (: result (. 0 cases)
@@ -5031,7 +5028,7 @@ yam-runtime-check-cases-body
         (yam-runtime-require (< (yam-runtime-find seen (. 0 arm) 0 group) 0)
          "Duplicate switch variant" group)
         (: scope
-         (if (= (yam-runtime-tag (. 1 arm) group) 0)
+         (if (yam-equal? (yam-runtime-tag (. 1 arm) group) "some")
           (yam-array-append env
            (yam-runtime-bind (. 1 (. 1 arm))
             (yam-runtime-child t (. 1 (. i fields)) group)
@@ -5044,12 +5041,9 @@ yam-runtime-check-cases-body
             (yam-string-concat "m" (yam-runtime-num count group)))
            group)
           (: test
-           (# "and"
-            (# "compare"
-             (# "load" (yam-runtime-load (yam-runtime-name n group) 0 group)
-              (yam-runtime-lit 0 group))
-             (yam-runtime-lit i group))
-            (yam-runtime-lit 1 group))
+           (# "obj-equals"
+            (yam-runtime-load (yam-runtime-name n group) 0 group)
+            (yam-runtime-obj (. 0 arm) group))
            (: combined
             (yam-runtime-checked
              (yam-runtime-join-type (. 0 result) (. 0 b) group)
@@ -5277,7 +5271,7 @@ yam-runtime-call-values-body (\ (t keys args i values group)
       group))))))
 
 yam-runtime-lookup-type-body (\ (t label group)
- (also (yam-use-fuel) (yam-runtime-lookup-type-loop t label 0 (# 1 (#)) group)))
+ (also (yam-use-fuel) (yam-runtime-lookup-type-loop t label 0 (# "none" (#)) group)))
 
 yam-runtime-lookup-type-loop-body (\ (t label i found group)
  (also (yam-use-fuel)
@@ -5286,11 +5280,11 @@ yam-runtime-lookup-type-loop-body (\ (t label i found group)
     (: key (. 0 (. i table))
      (if (str= (yam-runtime-logical key group) label)
       (: candidate (yam-runtime-child t key group)
-       (if (= (yam-runtime-tag found group) 0)
+       (if (yam-equal? (yam-runtime-tag found group) "some")
         (if (yam-runtime-equal (. 1 found) candidate group)
          (yam-runtime-lookup-type-loop t label (+ i 1) found group)
-         (# 1 (#)))
-        (yam-runtime-lookup-type-loop t label (+ i 1) (# 0 candidate) group)))
+         (# "none" (#)))
+        (yam-runtime-lookup-type-loop t label (+ i 1) (# "some" candidate) group)))
       (yam-runtime-lookup-type-loop t label (+ i 1) found group)))))))
 
 # "The runtime group's shared operations
@@ -5522,11 +5516,6 @@ yam-reflect (\ (environment type)
    for one key and wraps its references as new Type handles sharing the same
    table. Looking at an enum does not eagerly expand every variant's type."
 
-yam-array-index (\ (array value index)
- (cond (= index (size array)) (crash (# "Unknown entry" value))
-  (yam-equal? (. index array) value)
-  index true (rec array value (+ index 1))))
-
 yam-info-fields (\ (table fields index)
  (if (= index (size fields)) nil
   (: field (. index fields)
@@ -5540,18 +5529,14 @@ yam-info (\ (type group)
  (: descriptor (yam-runtime-definition type group)
   (: kind (.0 descriptor)
    (: payload (.1 descriptor)
-    (: kinds
-     (# "int" "float" "byte" "string" "list" "dynamic" "type" "struct" "enum"
-      "function" "opaque")
-     (: index (yam-array-index kinds kind 0)
-      (# index
-       (cond (str= kind "list") (# (.0 type) payload)
-        (or (str= kind "struct") (str= kind "enum"))
-        (# (flatten-to-inner (yam-info-fields (.0 type) payload 0)))
-        (str= kind "function")
-        (# (flatten-to-inner (yam-info-arguments (.0 type) (.0 payload) 0))
-         (# (.0 type) (.1 payload)))
-        true (#)))))))))
+    (# kind
+     (cond (str= kind "list") (# (.0 type) payload)
+      (or (str= kind "struct") (str= kind "enum"))
+      (# (flatten-to-inner (yam-info-fields (.0 type) payload 0)))
+      (str= kind "function")
+      (# (flatten-to-inner (yam-info-arguments (.0 type) (.0 payload) 0))
+       (# (.0 type) (.1 payload)))
+      true (#)))))))
 
 # "Builtins connect typed Yam signatures to ordinary functions
 
@@ -5567,10 +5552,12 @@ yam-info (\ (type group)
    machine instruction that could otherwise trap."
 
 yam-identity (\ (value) value)
-yam-bool (\ (condition) (# (if condition 1 0) (#)))
+yam-true (# "true" (#))
+yam-false (# "false" (#))
+yam-bool (\ (condition) (if condition yam-true yam-false))
 yam-object-equals (\ (left right) (yam-bool (yam-equal? left right)))
 
-yam-ordering (\ (flags) (# (cond (and flags 1) 1 (and flags 2) 2 true 0) (#)))
+yam-ordering (\ (flags) (# (cond (and flags 1) "equal" (and flags 2) "greater" true "less") (#)))
 yam-int-ordering (\ (left right) (yam-ordering (compare left right)))
 
 yam-int-divide (\ (left right)
@@ -5636,7 +5623,7 @@ yam-iterator-list-steps (\ (iterator)
  (also (yam-use-fuel)
   (: closure (.0 iterator)
    (: next ((. 4 (.0 closure)) (.1 closure))
-    (if (= (.0 next) 1) nil (# (.0 (.1 next)) (rec (.1 (.1 next)))))))))
+    (if (yam-equal? (.0 next) "none") nil (# (.0 (.1 next)) (rec (.1 (.1 next)))))))))
 
 yam-iterator-list
  (\ (iterator) (flatten-to-inner (yam-iterator-list-steps iterator)))
@@ -5664,9 +5651,8 @@ yam-builtin-compile (\ (name arguments body group)
 # "The control-flow builtins need small VM-expression wrappers.
    garbage_collect creates a collection checkpoint around invoking a closure,
    not around constructing the closure. try and run sandbox execution and
-   normalize the VM's bare out-of-fuel sentinel to the public Execution
-   enum's two-field representation. Their argument and result values still
-   use the ordinary closure ABI."
+   translate the VM's result codes into the public Execution enum. Their
+   argument and result values use the ordinary closure ABI."
 
 yam-code-checked-fuel (\ (fuel)
  (%if (%and (%compare (%load-0 fuel) (%word 0)) (%word 4)) (%word 0)
@@ -5674,11 +5660,12 @@ yam-code-checked-fuel (\ (fuel)
 
 yam-code-sandbox (\ (fuel body)
  (%let "$execution" (%sandbox (yam-code-checked-fuel fuel) body)
-  (%if
-   (%and (%compare (%load-0 (%load-0 (%name "$execution"))) (%word 2))
-    (%word 1))
-   (%new-inner (# (%object 2) (%object (#))))
-   (%name "$execution"))))
+  (%let "$status" (%load-0 (%load-0 (%name "$execution")))
+   (%if (%and (%compare (%name "$status") (%word 2)) (%word 1))
+    (%object (# "out_of_fuel" (#)))
+    (%new-inner
+     (# (%if (%name "$status") (%object "crashed") (%object "returned"))
+      (%load-1 (%name "$execution"))))))))
 
 yam-builtin-garbage-collect (# (# "action" "$runtime")
  (%collect-garbage
@@ -5758,8 +5745,7 @@ yam-builtin-argument-types (\ (arguments index)
  (if (= index (size arguments)) nil
   (# (yam-primitive-type (. index arguments)) (rec arguments (+ index 1)))))
 
-# "Each Op has one implementation descriptor. Its name joins this catalog
-   to the notebook's Op enum. The notebook alone assigns the numeric tags."
+# "Each variant of the notebook's Op enum names its implementation here."
 
 yam-builtin-entry (\ (op signature parameters arguments returns helper)
  (# op (yam-primitive-type returns) helper
@@ -5892,8 +5878,8 @@ yam-builtin-table (#
   (# "T") "List[FieldType]"
   (yam-normalize-primitive yam-function-arguments-value (# "$a0") true)))
 
-# "Build the runtime's dispatch array and Op type template in notebook order.
-   Before Op is declared, earlier cells can still lower ordinary calls."
+# "Check the notebook's Op declaration and use it as the runtime type
+   template. The checker dispatches by the variant name."
 
 yam-runtime-group (\ (primitives templates)
  (yam-array-concat yam-runtime-base-group
@@ -5904,22 +5890,23 @@ yam-runtime-group (\ (primitives templates)
 
 yam-runtime-without-ops (yam-runtime-group (#) yam-primitive-templates)
 
-yam-op-descriptors (\ (environment fields index)
+yam-builtin-op-map-at (\ (index result)
+ (if (= index (size yam-builtin-table)) result
+  (: entry (. index yam-builtin-table)
+   (rec (+ index 1) (yam-map-put result (. 0 entry) entry)))))
+
+yam-builtin-op-map (yam-builtin-op-map-at 0 nil)
+
+yam-op-template-fields (\ (environment fields index)
  (if (= index (size fields)) nil
   (: field (. index fields)
    (: op (. 0 field)
-    (: entry (yam-array-find-entry yam-builtin-table op 0)
-     (also (assert (>= entry 0) (# "Unknown Op variant" op))
-      (also
-       (assert (yam-equal? (yam-resolved-type environment (. 1 field) nil)
-                yam-type-nothing)
-        (# "Op variant must have no payload" op))
-       (# (. entry yam-builtin-table) (rec environment fields (+ index 1))))))))))
-
-yam-op-template-fields (\ (primitives index)
- (if (= index (size primitives)) nil
-  (# (# (. 0 (. index primitives)) yam-type-nothing)
-   (rec primitives (+ index 1)))))
+    (also (assert (not-nil? (yam-map-entry yam-builtin-op-map op)) (# "Unknown Op variant" op))
+     (also
+      (assert (yam-equal? (yam-resolved-type environment (. 1 field) nil)
+               yam-type-nothing)
+       (# "Op variant must have no payload" op))
+      (# (# op yam-type-nothing) (rec environment fields (+ index 1)))))))))
 
 yam-environment-with-ops (\ (environment)
  (: present (yam-map-entry (yam-types environment) "Op")
@@ -5929,14 +5916,13 @@ yam-environment-with-ops (\ (environment)
      (also (assert (nil? (. 1 definition)) "Op must have no type parameters")
       (: fields (. 2 definition)
        (also (assert (= (size fields) (size yam-builtin-table)) "Wrong Op variant count")
-        (: primitives (flatten-to-inner (yam-op-descriptors environment fields 0))
-         (: template
-          (yam-primitive-template
-           (# "Op" "enum" 0 (flatten-to-inner (yam-op-template-fields primitives 0))))
-          (yam-environment (yam-types environment) (yam-functions environment)
-           (yam-function-names environment) (yam-globals environment)
-           (yam-runtime-group primitives
-            (yam-array-append yam-primitive-templates template)))))))))))))
+        (: template
+         (yam-primitive-template
+          (# "Op" "enum" 0 (flatten-to-inner (yam-op-template-fields environment fields 0))))
+         (yam-environment (yam-types environment) (yam-functions environment)
+          (yam-function-names environment) (yam-globals environment)
+          (yam-runtime-group yam-builtin-op-map
+           (yam-array-append yam-primitive-templates template))))))))))))
 
 yam-builtin-lookup (\ (signature index)
  (if (= index (size yam-builtin-table)) (crash (# "Unknown builtin" signature))
@@ -6197,8 +6183,8 @@ yam-describe-many (\ (group context expressions state index)
 yam-describe-block (\ (group context expressions state index)
  (yam-apply (. 9 group) (# group context expressions state index)))
 
-yam-describe-cases (\ (group context cases fields state index)
- (yam-apply (. 10 group) (# group context cases fields state index)))
+yam-describe-cases (\ (group context cases state index)
+ (yam-apply (. 10 group) (# group context cases state index)))
 
 yam-lower-body (\ (group context expression state)
  (: kind (yam-checked-kind expression)
@@ -6306,7 +6292,7 @@ yam-describe-captures (\ (context names locals)
 
 yam-describe-parameter-expressions (\ (fields index)
  (if (= index (size fields)) (#)
-  (yam-array-concat (# (# 1 (. index fields))) (rec fields (+ index 1)))))
+  (yam-array-concat (# (# "name" (. index fields))) (rec fields (+ index 1)))))
 
 yam-describe-many-body (\ (group context expressions state index)
  (if (= index (size expressions)) (#)
@@ -6315,7 +6301,7 @@ yam-describe-many-body (\ (group context expressions state index)
    (yam-describe-many group context expressions state (+ index 1)))))
 
 yam-describe-block-body (\ (group context expressions state index)
- (cond (= index (size expressions)) (# 10 (#))
+ (cond (= index (size expressions)) (# "block" (#))
   (= (+ index 1) (size expressions))
   (yam-describe group context (. index expressions) state)
   true
@@ -6323,18 +6309,17 @@ yam-describe-block-body (\ (group context expressions state index)
    (: payload (yam-checked-payload expression)
     (: rest (yam-describe-block group context expressions state (+ index 1))
      (if (str= (yam-checked-kind expression) "binding")
-      (# 2
+      (# "binding"
        (# (. 0 payload) (yam-describe group context (. 1 payload) state) rest))
-      (# 10 (# (yam-describe group context expression state) rest))))))))
+      (# "block" (# (yam-describe group context expression state) rest))))))))
 
-yam-describe-cases-body (\ (group context cases fields state index)
+yam-describe-cases-body (\ (group context cases state index)
  (if (= index (size cases)) (#)
   (: arm (. index cases)
-   (: name (. 0 (. (. 0 arm) fields))
-    (: binding (if (nil? (. 1 arm)) (# 1 (#)) (# 0 (. 0 (. 1 arm))))
-     (: body (yam-describe group context (. 2 arm) state)
-      (yam-array-concat (# (# name binding body))
-       (yam-describe-cases group context cases fields state (+ index 1)))))))))
+   (: binding (if (nil? (. 1 arm)) (# "none" (#)) (# "some" (. 0 (. 1 arm))))
+    (: body (yam-describe group context (. 2 arm) state)
+     (yam-array-concat (# (# (. 0 arm) binding body))
+      (yam-describe-cases group context cases state (+ index 1))))))))
 
 yam-describe-call (\ (group context payload state)
  (: request (yam-request-function context (. 0 payload) (. 1 payload) state)
@@ -6347,76 +6332,68 @@ yam-describe-call (\ (group context payload state)
        (yam-function-returns source)))
      (: snapshot
       (yam-describe-type context (yam-specialize type substitutions))
-      (: callee (# (- 0 1) (# (. 0 request) snapshot))
-       (# 5 (# callee (yam-describe-many group context (. 2 payload) state 0))))
+      (: callee (# "$function" (# (. 0 request) snapshot))
+       (# "call" (# callee (yam-describe-many group context (. 2 payload) state 0))))
      ))))))
 
 yam-describe-body (\ (group context expression state)
  (: kind (yam-checked-kind expression)
   (: p (yam-checked-payload expression)
    (: type (yam-checked-type expression)
-    (cond (str= kind "value") (# 0 (# (yam-describe-type context type) p))
+    (cond (str= kind "value") (# "value" (# (yam-describe-type context type) p))
      (str= kind "global")
-     (# 0
+     (# "value"
       (# (yam-describe-type context type)
        (yam-map-get (yam-lowering-globals context) p)))
      (str= kind "function-ref")
      (: request (yam-request-function context (. 0 p) (. 1 p) state)
-      (# (- 0 1) (# (. 0 request) (yam-describe-type context type))))
+      (# "$function" (# (. 0 request) (yam-describe-type context type))))
      (str= kind "name")
-     (# 1 (# p (yam-describe-type context type)))
+     (# "name" (# p (yam-describe-type context type)))
      (str= kind "struct")
      (if (str= (yam-type-name type) "Never")
-      (# 10 (yam-describe-many group context p state 0))
-      (# 6
+      (# "block" (yam-describe-many group context p state 0))
+      (# "struct"
        (# (yam-describe-type context type)
         (yam-describe-many group context p state 0))))
      (str= kind "enum")
      (if (str= (yam-type-name type) "Never")
       (yam-describe group context (. 1 p) state)
-      (: definition
-       (yam-field-definition (yam-lowering-environment context) type "enum")
-       (# 7
-        (# (yam-describe-type context type) (. 0 (. (. 0 p) (. 2 definition)))
-         (yam-describe group context (. 1 p) state)))))
+      (# "enum"
+       (# (yam-describe-type context type) (. 0 p)
+        (yam-describe group context (. 1 p) state))))
      (str= kind "field")
      (: definition
       (yam-field-definition (yam-lowering-environment context)
        (yam-checked-type (. 0 p))
        "struct")
-      (# 8
+      (# "field"
        (# (yam-describe group context (. 0 p) state)
         (. 0 (. (. 1 p) (. 2 definition))))))
      (str= kind "block")
      (yam-describe-block group context p state 0)
      (str= kind "lambda")
-     (# 4
+     (# "function"
       (# (flatten-to-inner (yam-describe-parameters context (. 0 p) 0))
        (yam-describe group context (. 1 p) state)))
      (str= kind "call")
      (yam-describe-call group context p state)
      (str= kind "invoke")
-     (# 5
+     (# "call"
       (# (yam-describe group context (. 0 p) state)
        (yam-describe-many group context (. 1 p) state 0)))
      (str= kind "switch")
-     (: definition
-      (yam-field-definition (yam-lowering-environment context)
-       (yam-checked-type (. 0 p))
-       "enum")
-      (# 9
-       (# (yam-describe group context (. 0 p) state)
-        (yam-describe-cases group context (. 1 p) (. 2 definition) state 0)
-        (if (nil? (. 2 p)) (# 1 (#))
-         (# 0 (yam-describe group context (. 0 (. 2 p)) state))))))
+     (# "switch"
+      (# (yam-describe group context (. 0 p) state)
+       (yam-describe-cases group context (. 1 p) state 0)
+       (if (nil? (. 2 p)) (# "none" (#))
+        (# "some" (yam-describe group context (. 0 (. 2 p)) state)))))
      true (crash (# "Cannot describe expression" kind)))))))
 
-# "Keep the Op name until reflection, even for functions lowered before Op."
-
 yam-describe-primitive (\ (op types values)
- (cond (str= op "list") (# 14 (. 0 types)) (str= op "type") (# 15 (. 0 types))
-  (str= op "to_static") (# 16 (# (. 0 types) (. 0 values)))
-  true (# (- 0 2) (# op values))))
+ (cond (str= op "list") (# "list" (. 0 types)) (str= op "type") (# "type" (. 0 types))
+  (str= op "to_static") (# "to_static" (# (. 0 types) (. 0 values)))
+  true (# "op" (# (# op (#)) values))))
 
 yam-describe-builtin (\ (context function)
  (: op (. 0 (yam-builtin-description function))
@@ -6497,10 +6474,7 @@ yam-lower-cases-body (\ (group context cases index otherwise state)
        (%let (.0 (.1 arm)) (%load (%name "$switch") (%word 1)) (.0 branch)))
       (#
        (%if
-        (%and
-         (%compare (%load (%load (%name "$switch") (%word 0)) (%word 0))
-          (%word (.0 arm)))
-         (%word 1))
+        (%obj-equals (%load (%name "$switch") (%word 0)) (%object (.0 arm)))
         body (.0 rest))
        (.1 rest))))))))
 
@@ -6603,7 +6577,8 @@ yam-execute-expression (\ (environment globals expression)
  (: program (yam-compile-expression environment globals expression)
   (: entry (yam-code-function (# "$functions") (.0 program))
    (: execution (yam-execute-entry entry (.1 program))
-    (cond (= (.0 execution) 0) (.1 execution) (= (.0 execution) 1)
+    (cond (yam-equal? (.0 execution) "returned") (.1 execution)
+     (yam-equal? (.0 execution) "crashed")
      (crash (.1 execution))
      true (crash "Global initializer ran out of fuel"))))))
 
@@ -6750,9 +6725,9 @@ yam-compile-children (\ (state children index)
  (if (= index (size children)) state
   (: cell (. index children)
    (: kind (.0 cell)
-    (cond (= kind 1)
+    (cond (yam-equal? kind "code")
      (rec (yam-compile-cell state (.1 cell)) children (+ index 1))
-     (= kind 2)
+     (yam-equal? kind "chapter")
      (: nested (rec state (.1 (.1 cell)) 0) (rec nested children (+ index 1)))
      true (rec state children (+ index 1)))))))
 

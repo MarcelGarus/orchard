@@ -191,7 +191,7 @@ pub fn serialize(allocator: Allocator, notebook: Notebook) Error![]u8 {
     return output.toOwnedSlice(allocator);
 }
 
-/// Chapter = [title, children]; Cell = [tag, payload], tags text/code/chapter/eval = 0/1/2/3.
+/// Chapter = [title, children]; Cell = [variant name, payload].
 pub fn encode(allocator: Allocator, heap: *Heap, chapter: Chapter) Error!Obj {
     return encodeChapter(allocator, heap, chapter, 0);
 }
@@ -202,17 +202,11 @@ fn encodeChapter(allocator: Allocator, heap: *Heap, chapter: Chapter, depth: usi
     var children: std.ArrayList(Obj) = .empty;
     defer children.deinit(allocator);
     for (chapter.children) |cell| {
-        const tag: usize = switch (cell) {
-            .text => 0,
-            .code => 1,
-            .chapter => 2,
-            .eval => 3,
-        };
         const payload = switch (cell) {
             .text, .code, .eval => |content| try heap.new_symbol(content),
             .chapter => |child| try encodeChapter(allocator, heap, child, depth + 1),
         };
-        try children.append(allocator, try heap.new_inner(&.{ try heap.new_leaf(&.{tag}), payload }));
+        try children.append(allocator, try heap.new_inner(&.{ try heap.new_symbol(@tagName(cell)), payload }));
     }
     return heap.new_inner(&.{ try heap.new_symbol(chapter.title), try heap.new_inner(children.items) });
 }
@@ -238,14 +232,12 @@ fn decodeChapter(allocator: Allocator, obj: Obj, depth: usize) Error!Chapter {
     const children = try allocator.alloc(Cell, list.size());
     for (list.children(), children) |value, *child| {
         try inner(value, 2);
-        const tag = value.child(0);
-        if (!tag.is_leaf() or tag.size() != 1) return error.InvalidNotebookObject;
-        child.* = switch (tag.word(0)) {
-            0 => .{ .text = try string(allocator, value.child(1)) },
-            1 => .{ .code = try string(allocator, value.child(1)) },
-            2 => .{ .chapter = try decodeChapter(allocator, value.child(1), depth + 1) },
-            3 => .{ .eval = try string(allocator, value.child(1)) },
-            else => return error.InvalidNotebookObject,
+        const tag = value.child(0).symbol_as_enum(std.meta.Tag(Cell)) orelse return error.InvalidNotebookObject;
+        child.* = switch (tag) {
+            .text => .{ .text = try string(allocator, value.child(1)) },
+            .code => .{ .code = try string(allocator, value.child(1)) },
+            .chapter => .{ .chapter = try decodeChapter(allocator, value.child(1), depth + 1) },
+            .eval => .{ .eval = try string(allocator, value.child(1)) },
         };
     }
     return .{ .title = title, .children = children };

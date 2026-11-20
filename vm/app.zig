@@ -10,8 +10,7 @@ const Notebook = @import("notebook.zig");
 // App { render: fun(Size) DrawCommand, handle: fun(Event) AppResult }.
 value: Obj,
 
-// Variant order matches the Yam Event enum.
-pub const Event = union(enum(u64)) {
+pub const Event = union(enum) {
     window_resized: Graphics.Size,
     key_pressed: KeyPressed,
     char_entered: CharEntered,
@@ -57,11 +56,10 @@ fn pair_object(heap: *Heap, x: f64, y: f64) !Obj {
 }
 
 fn bool_object(heap: *Heap, value: bool) !Obj {
-    return heap.new_inner(&.{ try heap.new_leaf(&.{@intFromBool(value)}), try heap.new_inner(&.{}) });
+    return heap.new_inner(&.{ try heap.new_symbol(if (value) "true" else "false"), try heap.new_inner(&.{}) });
 }
 
 pub fn event_object(heap: *Heap, event: Event) !Obj {
-    const tag = @intFromEnum(std.meta.activeTag(event));
     const payload = switch (event) {
         .window_resized => |size| try pair_object(heap, size.width, size.height),
         .key_pressed => |key| try heap.new_inner(&.{
@@ -81,7 +79,7 @@ pub fn event_object(heap: *Heap, event: Event) !Obj {
             try pair_object(heap, scroll.delta.x, scroll.delta.y),
         }),
     };
-    return heap.new_inner(&.{ try heap.new_leaf(&.{tag}), payload });
+    return heap.new_inner(&.{ try heap.new_symbol(@tagName(event)), payload });
 }
 
 pub fn handle(self: *Self, vm: anytype, event: Event) !Obj {
@@ -94,7 +92,7 @@ pub fn handle(self: *Self, vm: anytype, event: Event) !Obj {
 
 pub fn save_command(io: std.Io, allocator: std.mem.Allocator, command: Obj, source_path: ?[]const u8) !void {
     if (!command.is_inner() or command.size() != 2 or !command.child(0).is_leaf() or
-        command.child(0).size() != 1 or command.child(0).word(0) != 0)
+        !std.mem.eql(u8, Heap.get_symbol(command.child(0)), "save_notebook"))
         return error.InvalidAppCommand;
     const path = source_path orelse return error.MissingNotebookSource;
     const notebook = try Notebook.decode(allocator, command.child(1));

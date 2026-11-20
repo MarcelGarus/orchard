@@ -79,6 +79,11 @@ pub const Obj = packed struct {
         return self.children()[index];
     }
 
+    pub fn symbol_as_enum(self: Obj, comptime Tag: type) ?Tag {
+        if (!self.is_leaf()) return null;
+        return std.meta.stringToEnum(Tag, get_symbol(self));
+    }
+
     pub fn format_string(chars: []const u8, colored: bool, writer: *std.Io.Writer) error{WriteFailed}!void {
         if (colored) try writer.print("\x1b[48;5;222m", .{});
         for (chars) |char| {

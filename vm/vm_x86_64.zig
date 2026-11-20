@@ -442,6 +442,7 @@ const Tag = enum(u8) {
     size, // child
     load, // object, index
     obj_equals, // left, right
+    obj_equals_leaf, // [rest = leaf word count] expected words, object
     load_imm, // index (usize), object
     call, // [rest = num args] arg 0, arg1, ..., fun
     call_imm, // [rest = num args] fun (heap obj), arg 0, arg 1, ...
@@ -466,6 +467,11 @@ fn dump_node(slots: []const u64, at: *Index, indent: usize, writer: *std.Io.Writ
     switch (header.tag) {
         .word => try writer.print(" {d}\n", .{eat_slot(slots, at)}),
         .object => try writer.print(" 0x{x}\n", .{eat_slot(slots, at)}),
+        .obj_equals_leaf => {
+            for (0..header.rest) |_| try writer.print(" 0x{x}", .{eat_slot(slots, at)});
+            try writer.print("\n", .{});
+            try dump_node(slots, at, indent + 1, writer);
+        },
         .name => {
             const name_obj = Obj{ .address = eat_slot(slots, at) };
             try writer.print(" ", .{});
@@ -632,7 +638,17 @@ fn parse_node(vm: *Self, ally: Ally, slots: *ArrayList(u64), expr: Vm.Expr) erro
                 try parse_node(vm, ally, slots, load.index);
             }
         },
-        .obj_equals => |args| try parse_binop(vm, ally, slots, .obj_equals, args),
+        .obj_equals => |args| {
+            const right = try args.right.kind();
+            if (right == .object and right.object.is_leaf() and right.object.size() <= 2) {
+                const words = right.object.words();
+                try slots.append(ally, @bitCast(Header{ .tag = .obj_equals_leaf, .rest = @intCast(words.len) }));
+                for (words) |word| try slots.append(ally, word);
+                try parse_node(vm, ally, slots, args.left);
+            } else {
+                try parse_binop(vm, ally, slots, .obj_equals, args);
+            }
+        },
         .call => |c| {
             const fun_kind = try c.fun.kind();
             if (fun_kind == .object) {
@@ -750,6 +766,10 @@ fn compute_node_regs(slots: []u64, at: *Index) u8 {
             _ = compute_node_regs(slots, at);
             _ = compute_node_regs(slots, at);
             break :blk STACK;
+        },
+        .obj_equals_leaf => blk: {
+            at.* += @intCast(header.rest);
+            break :blk compute_node_regs(slots, at);
         },
         .load_imm => also(
             eat_slot(slots, at),
@@ -1319,9 +1339,9 @@ const MachineCode = struct {
     // supported forms use a 4-byte rip-relative i32 displacement (the i32 is
     // relative to the byte right after itself).
     fn placeholder(self: *MachineCode, comptime instr: []const u8, args: anytype) !Patch {
-        if (comptime std.mem.eql(u8, instr, "jz {label}")) {
+        if (comptime std.mem.eql(u8, instr, "jz {label}") or std.mem.eql(u8, instr, "jnz {label}")) {
             try self.b(0x0f);
-            try self.b(0x84);
+            try self.b(if (comptime std.mem.eql(u8, instr, "jz {label}")) 0x84 else 0x85);
             const handle: u32 = @intCast(self.bytes.items.len);
             try self.bytes.appendNTimes(self.ally, 0, 4);
             return .{ .handle = handle };
@@ -1444,6 +1464,32 @@ fn emit_fun(sink: anytype, ir: Ir, fun: Vm.Fun) !void {
     try sink.emit("add {reg}, {i32}", .{ .rbp, 8 });
     try sink.emit("jmp {reg}", .{.rax});
 }
+fn emit_equals_leaf(sink: anytype, dst: Reg, words: []const u64) error{OutOfMemory}!void {
+    // Compare the kind and length before reading any payload. Ignore GC
+    // metadata, as Heap.equals does.
+    const layout_mask: u64 = @bitCast(Heap.Header{ .num_words = std.math.maxInt(u48), .is_inner = 1 });
+    try sink.emit("mov {reg}, [{reg} + {i32}]", .{ .rax, dst, 0 });
+    try sink.emit("mov {reg}, {u64}", .{ .rbx, layout_mask });
+    try sink.emit("and {reg}, {reg}", .{ .rax, .rbx });
+    try sink.emit("mov {reg}, {u64}", .{ .rbx, @as(u64, words.len) });
+    try sink.emit("cmp {reg}, {reg}", .{ .rax, .rbx });
+    const wrong_layout = try sink.placeholder("jnz {label}", .{});
+
+    var wrong_words: [2]Patch = undefined;
+    for (words, wrong_words[0..words.len], 1..) |word, *wrong_word, index| {
+        try sink.emit("mov {reg}, [{reg} + {i32}]", .{ .rax, dst, @as(i32, @intCast(index * @sizeOf(Word))) });
+        try sink.emit("mov {reg}, {u64}", .{ .rbx, word });
+        try sink.emit("cmp {reg}, {reg}", .{ .rax, .rbx });
+        wrong_word.* = try sink.placeholder("jnz {label}", .{});
+    }
+    try sink.emit("mov {reg}, {u64}", .{ dst, @as(u64, 1) });
+    const done = try sink.placeholder("jmp {label}", .{});
+    try sink.patch_to_here(wrong_layout);
+    for (wrong_words[0..words.len]) |wrong_word| try sink.patch_to_here(wrong_word);
+    try sink.emit("xor {reg}, {reg}", .{ dst, dst });
+    try sink.patch_to_here(done);
+}
+
 fn emit_expr_to_stack(sink: anytype, slots: []const u64, at: *Index, resolver: *Resolver) error{OutOfMemory}!void {
     const header: Header = @bitCast(slots[at.*]);
     const ally = sink.ally;
@@ -1757,6 +1803,14 @@ fn emit_expr_to_stack(sink: anytype, slots: []const u64, at: *Index, resolver: *
             resolver.pop_stack();
             resolver.pop_stack();
             try resolver.push_anon(ally);
+        },
+        .obj_equals_leaf => {
+            const words = slots[at.*..][0..header.rest];
+            at.* += words.len;
+            try emit_expr_to_stack(sink, slots, at, resolver);
+            try sink.emit("pop {reg}", .{.r8});
+            try emit_equals_leaf(sink, .r8, words);
+            try sink.emit("push {reg}", .{.r8});
         },
         .obj_equals => {
             try emit_expr_to_stack(sink, slots, at, resolver);
@@ -2370,6 +2424,12 @@ fn emit_expr_to_reg(sink: anytype, slots: []const u64, at: *Index, resolver: *Re
             try sink.emit("add {reg}, {i32}", .{ dst, 8 });
             try sink.emit("add {reg}, {reg}", .{ dst, dst.next() });
             try sink.emit("mov {reg}, [{reg} + {i32}]", .{ dst, dst, 0 });
+        },
+        .obj_equals_leaf => {
+            const words = slots[at.*..][0..header.rest];
+            at.* += words.len;
+            try emit_expr_to_reg(sink, slots, at, resolver, dst);
+            try emit_equals_leaf(sink, dst, words);
         },
         .obj_equals => unreachable,
         .load_imm => {

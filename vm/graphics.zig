@@ -54,35 +54,35 @@ fn matrix(value: Obj) TransformationMatrix {
 }
 
 fn path(ally: Ally, value: Obj) !Path {
-    // Path { segments: List[PathSegment] }; move_to = 0, line_to = 1, bezier_to = 2.
+    // Path { segments: List[PathSegment] }.
     const segments = value.child(0).children();
     const result = try ally.alloc(PathSegment, segments.len);
     for (segments, result) |segment, *out| {
         const payload = segment.child(1);
-        out.* = switch (segment.child(0).word(0)) {
-            0 => .{ .move_to = position(payload) },
-            1 => .{ .line_to = position(payload) },
-            2 => .{ .bezier_to = .{
+        const tag = segment.child(0).symbol_as_enum(std.meta.Tag(PathSegment)) orelse return error.UnknownPathSegment;
+        out.* = switch (tag) {
+            .move_to => .{ .move_to = position(payload) },
+            .line_to => .{ .line_to = position(payload) },
+            .bezier_to => .{ .bezier_to = .{
                 .control1 = position(payload.child(0)),
                 .control2 = position(payload.child(1)),
                 .to = position(payload.child(2)),
             } },
-            else => return error.UnknownPathSegment,
         };
     }
     return result;
 }
 
 fn append_commands(ally: Ally, commands: *std.ArrayList(DrawCommand), value: Obj) error{ OutOfMemory, UnknownPathSegment, UnknownDrawCommand }!void {
-    // DrawCommand: nothing = 0, fill_path = 1, transform = 2, all = 3, clip = 4.
     const payload = value.child(1);
-    switch (value.child(0).word(0)) {
-        0 => {},
-        1 => try commands.append(ally, .{ .fill_path = .{
+    const tag = value.child(0).symbol_as_enum(enum { nothing, fill_path, transform, all, clip }) orelse return error.UnknownDrawCommand;
+    switch (tag) {
+        .nothing => {},
+        .fill_path => try commands.append(ally, .{ .fill_path = .{
             .path = try path(ally, payload.child(0)),
             .color = color(payload.child(1)),
         } }),
-        2 => {
+        .transform => {
             var children: std.ArrayList(DrawCommand) = .empty;
             try append_commands(ally, &children, payload.child(1));
             try commands.append(ally, .{ .transform = .{
@@ -90,8 +90,8 @@ fn append_commands(ally: Ally, commands: *std.ArrayList(DrawCommand), value: Obj
                 .children = children.items,
             } });
         },
-        3 => for (payload.children()) |item| try append_commands(ally, commands, item),
-        4 => {
+        .all => for (payload.children()) |item| try append_commands(ally, commands, item),
+        .clip => {
             var children: std.ArrayList(DrawCommand) = .empty;
             try append_commands(ally, &children, payload.child(1));
             try commands.append(ally, .{ .clip = .{
@@ -99,7 +99,6 @@ fn append_commands(ally: Ally, commands: *std.ArrayList(DrawCommand), value: Obj
                 .children = children.items,
             } });
         },
-        else => return error.UnknownDrawCommand,
     }
 }
 
