@@ -164,10 +164,10 @@ chapter Orchard
       text
         Asserts document programmer assumptions throughout the code.
       code
-        assert(condition: Bool, message: String) =
+        assert(condition: Bool, message: String) Nothing =
           if not(condition) crash(message) nothing
       code
-        assert(condition: Bool) = assert(condition, "assert failed")
+        assert(condition: Bool) Nothing = assert(condition, "assert failed")
     chapter Maybe
       text
         Represents optional values. Like Option in Rust, but with the cooler
@@ -2987,8 +2987,8 @@ chapter Orchard
           source_result(declaration.rest, SourceDefinition.type(SourceTypeDeclaration(
             name = name.value, parameters = parameters.value, kind = declaration.value)))
       text
-        Lowercase names introduce globals or functions. A function's absent
-        return annotation means Nothing; an ellipsis marks a builtin body.
+        Lowercase names introduce globals or functions. Functions require an
+        explicit return type. An ellipsis marks a builtin body.
       code
         source_declaration(p: SourceParser) SourceParsed[SourceDefinition] =
           start = p.source_skip()
@@ -3003,15 +3003,15 @@ chapter Orchard
                 none
                   parameters = source_parse_parameters(name.rest)
                   arguments = source_fields(parameters.rest.source_expect("("), ")", false)
-                  returns = arguments.rest.source_take("=") %(
-                    some(after) source_result(after, source_type("Nothing"))
-                    none
-                      type = source_parse_type(arguments.rest)
-                      source_result(type.rest.source_expect("="), type.value))
-                  body = returns.rest.source_take("...") %(
+                  return_start = arguments.rest.source_skip()
+                  _ = if return_start.source_current() == 0 or {return_start.source_take("=") is some}
+                    source_error(return_start, "Expected a return type") nothing
+                  returns = source_parse_type(return_start)
+                  body_start = returns.rest.source_expect("=")
+                  body = body_start.source_take("...") %(
                     some(after) source_result(after, none[SourceExpression]())
                     none
-                      value = source_parse_expression(returns.rest, 0 - 1)
+                      value = source_parse_expression(body_start, 0 - 1)
                       source_result(value.rest, some(value.value)))
                   signature = SourceSignature(name = name.value, parameters = parameters.value,
                     arguments = arguments.value, returns = returns.value)
@@ -6138,12 +6138,24 @@ chapter Orchard
       bar = \ a: Int -> a + 4
   chapter Future work
     text
+      - make crash take a Dynamic error
+    text
+      - remove curly braces
+    text
       - cells with custom, interactive tools
     text
       - clean up standard library
     text
+      - add more comments / documentation / eval cells to bootstrapping pipeline
+    text
+      - sort struct fields and enum variants?
+    text
+      - type env maps so that equals(T, T) doesn't leak that
+    text
       - mutable value cells / global variables in the notebook that can be
       edited by tools
+    text
+      - see lowered/optimized functions
     text
       - path editor usable from within the notebook
     text
@@ -6161,12 +6173,6 @@ chapter Orchard
     text
       - (flamegraph-like) tracer
     text
-      - see lowered/optimized functions
-    text
-      - remove curly braces
-    text
-      - remove that no return type means Nothing
-    text
       - revisit syntax
     text
       - copy paste
@@ -6175,14 +6181,6 @@ chapter Orchard
     text
       - notebook zooming with ctrl +/-
     text
-      - animation
-    text
       - sync data between devices
     text
-      - optimize the code
-    text
-      - add more comments / documentation / eval cells to bootstrapping pipeline
-    text
-      - sort struct fields and enum variants?
-    text
-      - type env maps so that equals(T, T) doesn't leak that
+      - animation
