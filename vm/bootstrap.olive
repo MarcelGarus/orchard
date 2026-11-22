@@ -1702,8 +1702,6 @@ yam-lex-string (\ (input chars)
     (: after (yam-string-after-newline (.1 input))
      (if (and (not-nil? after) (= (.0 after) 39)) (rec (.1 after) chars)
       (crash "A continued Yam string needs a leading apostrophe")))
-    (= c 123)
-    (crash "String interpolation is not supported")
     true (rec (.1 input) (# c chars))))))
 
 yam-lex-digits (\ (input value count)
@@ -1747,6 +1745,8 @@ yam-lex-yam (\ (input)
     (yam-operator-char? c)
     (: parsed (yam-lex-until "operator" input nil)
      (# (# (.1 parsed) (.1 parsed)) (rec (.0 parsed))))
+    (or (= c 123) (= c 125))
+    (crash "Unexpected curly brace")
     true
     (: spelling (chars-to-str (# c nil))
      (# (# spelling spelling) (rec (.1 input))))))))
@@ -1804,29 +1804,26 @@ yam-read-fields
 yam-read-expressions
  (\ (group input context) (yam-apply (. 4 group) (# group input context)))
 
-yam-read-block
+yam-read-arguments
  (\ (group input context) (yam-apply (. 5 group) (# group input context)))
 
-yam-read-arguments
+yam-read-cases
  (\ (group input context) (yam-apply (. 6 group) (# group input context)))
 
-yam-read-cases
+yam-read-lambda
  (\ (group input context) (yam-apply (. 7 group) (# group input context)))
 
-yam-read-lambda
+yam-read-atom
  (\ (group input context) (yam-apply (. 8 group) (# group input context)))
 
-yam-read-atom
+yam-read-expression
  (\ (group input context) (yam-apply (. 9 group) (# group input context)))
 
-yam-read-expression
+yam-read-suffix
  (\ (group input context) (yam-apply (. 10 group) (# group input context)))
 
-yam-read-suffix
- (\ (group input context) (yam-apply (. 11 group) (# group input context)))
-
 yam-read-definitions
- (\ (group input context) (yam-apply (. 12 group) (# group input context)))
+ (\ (group input context) (yam-apply (. 11 group) (# group input context)))
 
 # "A type starts with an uppercase name, a parameter placeholder, or fun.
    Function types keep their return type after the argument types."
@@ -1922,19 +1919,6 @@ yam-read-expressions-body (\ (group input context)
       (# (yam-expect (.0 value) context) nil))
      (# (.0 rest) (# (.1 value) (.1 rest))))))))
 
-# "A block is a sequence of expressions ending at its closing brace. The
-   checker will introduce a local scope and carry bindings along this
-   sequence."
-
-yam-read-block-body (\ (group input context)
- (if (yam-token? input "}") (# (.1 input) yam-empty-block)
-  (: value
-   (yam-need-parse (yam-read-expression group input (- 0 1))
-    "Expected an expression")
-   (if (nil? value) (crash "Expected an expression or closing brace")
-    (: rest (yam-read-block group (.0 value) nil)
-     (# (.0 rest) (# "block" (# (.1 value) (.1 (.1 rest))))))))))
-
 # "A record constructor names its fields. A bare field name is shorthand for
    reading the local variable with that same name."
 
@@ -2022,8 +2006,6 @@ yam-read-atom-body (\ (group input context)
     true (crash "Expected a number after minus")))
   (yam-token? input "\\")
   (yam-read-lambda group (.1 input) nil)
-  (yam-token? input "{")
-  (yam-read-block group (.1 input) nil)
   (yam-token? input "if")
   (: condition
    (yam-need-parse (yam-read-expression group (.1 input) (- 0 1))
@@ -2163,7 +2145,7 @@ yam-read-definitions-body (\ (group input context)
         (cond (yam-token? after "...")
          (# (.1 after) (# "builtin-type" name (.1 parameters)))
          (or (yam-token? after "struct") (yam-token? after "enum"))
-         (: fields (yam-read-fields group (yam-expect (.1 after) "{") "}")
+         (: fields (yam-read-fields group (yam-expect (.1 after) "(") ")")
           (# (.0 fields) (# (.1 (.0 after)) name (.1 parameters) (.1 fields))))
          true
          (: type
@@ -2198,7 +2180,7 @@ yam-read-definitions-body (\ (group input context)
 
 yam-parser-group
  (# yam-read-type-body yam-read-types-body yam-read-parameters-body
-  yam-read-fields-body yam-read-expressions-body yam-read-block-body
+  yam-read-fields-body yam-read-expressions-body
   yam-read-arguments-body yam-read-cases-body yam-read-lambda-body
   yam-read-atom-body yam-read-expression-body yam-read-suffix-body
   yam-read-definitions-body)
@@ -2347,11 +2329,11 @@ yam-resolved-type (\ (environment type parameters)
 
 # "Inferring generic arguments
 
-   Calling identity(42) gives the checker two types to compare: the declared
-   pattern T and the actual type Int. It records T = Int, then uses that same
+   Calling do(42) gives the checker two types to compare: the declared
+   pattern A and the actual type Int. It records A = Int, then uses that same
    substitution when checking further arguments and determining the result.
-   Repeated occurrences of T must agree. Never is accepted wherever a value
-   is expected because evaluating that expression cannot reach the call.
+   Repeated occurrences of a parameter must agree. Never is accepted wherever
+   a value is expected because evaluating that expression cannot reach the call.
 
    Inference can fail without making the program invalid: another overload
    may match. Its result is therefore [matched, substitutions], rather than a
