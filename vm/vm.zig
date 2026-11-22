@@ -51,19 +51,32 @@ pub const Result = union(enum) {
 };
 
 pub fn call_for_value(vm: anytype, function: Obj, arguments: []const Obj) !Obj {
+    return call_for_value_reporting(vm, function, arguments, report_crash);
+}
+
+pub fn call_for_value_reporting(
+    vm: anytype,
+    function: Obj,
+    arguments: []const Obj,
+    comptime report: fn ([]const u8, Obj) void,
+) !Obj {
     var fuel: usize = max_fuel;
     return switch (try vm.call(.{ .obj = function }, arguments, &fuel)) {
         .returned => |value| value,
-        .crashed => |message| {
-            if (message.is_leaf())
-                std.debug.print("VM crashed: {s}\n", .{get_symbol(message)})
-            else
-                std.debug.print("VM crashed: {f}\n", .{message});
+        .crashed => |payload| {
+            report("VM", payload);
             return error.VmCrashed;
         },
         .out_of_memory => error.VmOutOfMemory,
         .out_of_fuel => error.VmOutOfFuel,
     };
+}
+
+pub fn report_crash(context: []const u8, payload: Obj) void {
+    if (payload.is_leaf())
+        std.debug.print("{s} crashed: {s}\n", .{ context, get_symbol(payload) })
+    else
+        std.debug.print("{s} crashed: {f}\n", .{ context, payload });
 }
 
 pub const Fun = struct {

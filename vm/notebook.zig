@@ -34,9 +34,28 @@ pub fn run_notebook(vm: anytype, compiler_image: []const u8, source: []const u8)
     const library = try loader.load(ally, vm.heap, compiler_image);
     const entry = try Vm.call_for_value(vm, try lookup(library, "compile_yam"), &.{document});
     const compiled = try vm.garbage_collect(checkpoint, entry);
-    const app = try Vm.call_for_value(vm, compiled, &.{document});
+    const app = try Vm.call_for_value_reporting(vm, compiled, &.{document}, report_crash);
     if (!app.is_inner() or app.size() != 2) return error.ExpectedApp;
     return vm.garbage_collect(checkpoint, app);
+}
+
+/// A crash during Yam execution carries the same [Type, value] pair as any
+/// other Dynamic. The bootstrap compiler reports its own errors through Olive.
+pub fn report_crash(context: []const u8, payload: Obj) void {
+    if (payload.is_inner() and payload.size() == 2) {
+        const type_ = payload.child(0);
+        const value = payload.child(1);
+        if (type_.is_inner() and type_.size() == 2 and type_.child(1).is_leaf()) {
+            const name = Heap.get_symbol(type_.child(1));
+            if (std.mem.eql(u8, name, "String") and value.is_leaf()) {
+                std.debug.print("{s} crashed: {s}\n", .{ context, Heap.get_symbol(value) });
+            } else {
+                std.debug.print("{s} crashed with {s}: {f}\n", .{ context, name, value });
+            }
+            return;
+        }
+    }
+    Vm.report_crash(context, payload);
 }
 
 const Line = struct {

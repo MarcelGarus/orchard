@@ -38,8 +38,8 @@ fn call(vm: anytype, closure: Obj, arg: Obj) !Obj {
     var fuel: usize = Vm.max_fuel;
     return switch (try vm.call(.{ .obj = closure.child(0).child(4) }, &.{ arg, closure.child(1) }, &fuel)) {
         .returned => |value| value,
-        .crashed => |message| {
-            std.debug.print("App crashed: {f}\n", .{message});
+        .crashed => |payload| {
+            Notebook.report_crash("App", payload);
             return error.ProgramCrashed;
         },
         .out_of_fuel => error.VmOutOfFuel,

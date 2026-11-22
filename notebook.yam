@@ -93,15 +93,17 @@ chapter Orchard
         equals[T](left: T, right: T) Bool = ...
     chapter AndOr
       text
-        The "and" and "or" keywords allow short-circuiting so that code like
-        "true or crash("hello")" doesn't crash.  The keywords turn into calls of
-        left.and() or left.or(), which returns a ControlFlow. This control flow
-        determines whether the expression short-circuits or not.
+        The "and" and "or" keywords evaluate the left operand first. They call
+        left.and() or left.or() to decide what happens next. A short_circuit
+        result supplies the final value. An evaluate_alternative result tells
+        Yam to evaluate the right operand.
       code
         ControlFlow[A, B] = enum(
           short_circuit: A, evaluate_alternative: B)
       text
-        Bools are short-circuiting.
+        With a Bool on the left, "and" short-circuits on false, and "or"
+        short-circuits on true. For example, true or crash("hello")
+        returns true without calling crash.
       code
         and(bool: Bool) ControlFlow[Bool, Nothing] =
           if bool
@@ -146,11 +148,21 @@ chapter Orchard
         String = ...
         concat(left: String, right: String) String = ...
         +(left: String, right: String) String = concat(left, right)
+    chapter Dynamic
+      text
+        Dynamic wraps a value with its runtime type.
+      code
+        Dynamic = ...
+      code
+        to_dynamic[T](value: T) Dynamic = ...
     chapter Crashing
       text
-        Crashing stops evaluation with a message.
+        Crashing stops evaluation with a Dynamic payload. A string message
+        is wrapped automatically.
       code
-        crash(message: String) Never = ...
+        crash(message: Dynamic) Never = ...
+      code
+        crash(message: String) Never = crash(message.to_dynamic())
       code
         crash() Never = crash("crashed")
       code
@@ -1511,15 +1523,7 @@ chapter Orchard
             TypeDefinition = struct(name: String, shape: TypeShape)
           code
             type_snapshot(definitions: List[TypeDefinition], name: String) Type = ...
-      chapter Dynamic
-        text
-          Dynamic is a value without static type information.
-        code
-          Dynamic = ...
-        text
-          to_dynamic removes static type information from a value.
-        code
-          to_dynamic[T](value: T) Dynamic = ...
+      chapter Dynamic inspection
         text
           to_static adds static type information to a value. If the static type
           T you're trying to assign to the value is not the same as the original
@@ -1666,7 +1670,7 @@ chapter Orchard
           Failures become ordinary diagnostics rather than unchecked memory
           operations.
         code
-          Execution[A] = enum(returned: A, crashed: String, out_of_fuel)
+          Execution[A] = enum(returned: A, crashed: Dynamic, out_of_fuel)
         code
           run(function: Dynamic, arguments: List[Dynamic], fuel: Int) Execution[Dynamic] = ...
         code
@@ -2406,17 +2410,9 @@ chapter Orchard
       caches retain those results and the exact names they depended on.
     chapter Resource budgets
       text
-        Parsing and compilation have separate budgets from execution. Building
-        concrete functions and their reflected types needs more work than a
-        small eval expression. Global initializers get a larger execution budget
-        too, so they can rebuild data such as the font table at startup. The
-        trusted verifier also bounds expression depth.
-      code
-        compiler_parse_fuel = 10000000
-      code
-        compiler_compile_fuel = 50000000
-      code
-        compiler_eager_fuel = 2000000
+        Eval expressions and global initializers have execution budgets.
+        Initializers get more fuel so they can rebuild data such as the font
+        table.
       code
         compiler_eval_fuel = 100000
       code
@@ -2475,6 +2471,78 @@ chapter Orchard
       code
         source_call(callee: SourceExpression, arguments: List[SourceExpression]) SourceExpression =
           SourceExpression.call(SourceCall(callee, arguments, types = none[List[SourceType]]()))
+    chapter Compiler errors
+      text
+        Compiler failures retain their case and any context needed for
+        diagnostics.
+      code
+        CompilerUnknownName = struct(name: String, candidates: List[String])
+        CompilerOverloadError = struct(name: String, arguments: List[SourceType], candidates: List[SourceSignature])
+        CompilerError = enum(
+          unknown_variable: CompilerUnknownName,
+          unknown_function: CompilerUnknownName,
+          no_matching_function: CompilerOverloadError,
+          initializer_crashed: Tuple2[String, Dynamic],
+          initializer_fuel: String,
+          expected_token: Tuple2[Int, String],
+          expected_name: Int,
+          expected_type_name: Int,
+          invalid_type_parameter,
+          decimal_precision,
+          unterminated_string: Int,
+          unknown_string_escape: Int,
+          expected_string_continuation,
+          expected_parameter_type: Int,
+          read_discard,
+          expected_eval_end: Int,
+          expected_eval_expression: Int,
+          invalid_type_alias,
+          generic_type_alias,
+          expected_definition: Int,
+          expected_return_type: Int,
+          applied_type_parameter,
+          unknown_type: String,
+          wrong_type_arity: String,
+          cyclic_alias: String,
+          incompatible_branches: Tuple2[SourceType, SourceType],
+          expected_enum_value: SourceType,
+          expected_record_value: SourceType,
+          fieldless_type: SourceType,
+          unknown_member: String,
+          explicit_type_arguments_on_value,
+          not_callable: SourceType,
+          wrong_argument_count,
+          argument_type_mismatch: Tuple2[SourceType, SourceType],
+          ambiguous_call: String,
+          duplicate_field: String,
+          missing_field: String,
+          incompatible_constructor_inference: String,
+          missing_constructor_inference: Tuple2[String, String],
+          expected_record_type,
+          field_type_mismatch: Tuple3[String, SourceType, SourceType],
+          expected_enum_type,
+          variant_type_mismatch: Tuple3[String, SourceType, SourceType],
+          duplicate_lambda_parameter: String,
+          duplicate_case: String,
+          non_exhaustive_match: SourceType,
+          unknown_primitive_type: String,
+          literal_requires_primitive: String,
+          duplicate_name: String,
+          type_parameter_conflict: String,
+          unknown_builtin_type: String,
+          wrong_builtin_arity,
+          unknown_builtin: String,
+          builtin_return_mismatch: String,
+          duplicate_signature: String,
+          duplicate_type: String,
+          return_type_mismatch: Tuple3[String, SourceType, SourceType],
+          abi_changed: String,
+          internal: String)
+      code
+        fail(error: CompilerError) Never = crash(error.to_dynamic())
+      code
+        assert(condition: Bool, error: CompilerError) Nothing =
+          if condition nothing fail(error)
     chapter Parser cursors
       text
         A cursor shares decoded characters with every later cursor. Parsing a
@@ -2498,12 +2566,6 @@ chapter Orchard
       code
         source_advance(p: SourceParser, amount: Int) SourceParser =
           SourceParser(characters = p.characters, index = p.index + amount)
-      text
-        Diagnostics identify the character at which parsing stopped. The live
-        evaluator catches this message and displays it beneath the cell.
-      code
-        source_error(p: SourceParser, message: String) Never =
-          crash(message + " (character " + p.index.format() + ")")
       text
         Identifier characters include letters, underscores, and digits after the
         first character. Names in the language are ASCII.
@@ -2548,7 +2610,7 @@ chapter Orchard
             if source_name_char(rest.source_current()) none[SourceParser]() some(rest))
       code
         source_expect(p: SourceParser, token: String) SourceParser =
-          p.source_take(token) or source_error(p, "Expected " + token)
+          p.source_take(token) or fail(CompilerError.expected_token(tuple(p.index, token)))
       text
         Extract a matched name without rebuilding the full source string.
       code
@@ -2563,7 +2625,7 @@ chapter Orchard
               some(source_result(end, string(start.characters.slice(start.index..end.index)))))
       code
         source_require_name(p: SourceParser) SourceParsed[String] =
-          source_name(p) or source_error(p, "Expected a name")
+          source_name(p) or fail(CompilerError.expected_name(p.index))
       text
         Operators are names too. A single equals sign belongs to a binding,
         while a single dot belongs to member access.
@@ -2602,7 +2664,7 @@ chapter Orchard
               _ = if name.value == "_" nothing
                 if do(name.value.chars().first().codepoint >= 65)
                   and do(name.value.chars().first().codepoint <= 90) nothing
-                  source_error(p, "Expected an uppercase type name")
+                  fail(CompilerError.expected_type_name(p.index))
               arguments = name.rest.source_take("[") %(
                 none source_result(name.rest, list[SourceType]())
                 some(after) source_parse_types(after, "]", false))
@@ -2630,7 +2692,7 @@ chapter Orchard
             some(after)
               types = source_parse_types(after, "]", false)
               _ = assert(types.value.iter().all(\ t: SourceType -> t.arguments.is_empty()),
-                "Type parameters must be names.")
+                CompilerError.invalid_type_parameter)
               source_result(types.rest, types.value.iter().map(\ t: SourceType -> t.name).to_list()))
     chapter Parsing expressions
       text
@@ -2658,14 +2720,14 @@ chapter Orchard
           start = p.source_skip()
           negative = start.source_current() == 45
           digits = source_digits(if negative start.source_advance(1) start, 0, 0)
-          _ = assert(digits.count > 0, "Expected digits.")
+          _ = assert(digits.count > 0, CompilerError.internal("Number parser started without a digit."))
           sign = if negative do(0 - 1) 1
           fraction = digits.rest.source_take(".").map(\ after: SourceParser -> source_digits(after, 0, 0))
           fraction %(
             some(part)
               if part.count == 0 source_result(digits.rest, SourceExpression.integer(sign * digits.value))
                 do(
-                  _ = assert(part.count <= 18, "Too many decimal places.")
+                  _ = assert(part.count <= 18, CompilerError.decimal_precision)
                   value = digits.value.to_float() + do(part.value.to_float() / do(10.pow(part.count)).to_float())
                   source_result(part.rest, SourceExpression.floating(sign.to_float() * value)))
             none source_result(digits.rest, SourceExpression.integer(sign * digits.value)))
@@ -2675,7 +2737,7 @@ chapter Orchard
       code
         source_string(p: SourceParser, value: List[Char]) SourceParsed[SourceExpression] =
           c = p.source_current()
-          if c == 0 source_error(p, "Unterminated string literal")
+          if c == 0 fail(CompilerError.unterminated_string(p.index))
           if c == 34 source_result(p.source_advance(1), SourceExpression.string(string(value)))
           if c == 92
             do(
@@ -2683,12 +2745,12 @@ chapter Orchard
               escape = after.source_current()
               decoded = if escape == 110 10
                 if escape == 92 or escape == 34 or escape == 123 or escape == 125 escape
-                  source_error(after, "Unknown string escape")
+                  fail(CompilerError.unknown_string_escape(after.index))
               source_string(after.source_advance(1), value.push(char(decoded))))
           if c == 10
             do(
               after = source_string_indent(p.source_advance(1))
-              _ = assert(after.source_current() == 39, "A continued string line needs a single quote.")
+              _ = assert(after.source_current() == 39, CompilerError.expected_string_continuation)
               source_string(after.source_advance(1), value))
             source_string(p.source_advance(1), value.push(char(c)))
         source_string_indent(p: SourceParser) SourceParser =
@@ -2702,7 +2764,6 @@ chapter Orchard
             some(rest) source_result(rest, list[SourceExpression]())
             none
               item = parse(p, 0 - 1)
-              _ = assert(item.rest.index > p.index, "Expression parser made no progress.")
               item.rest.source_take(",") %(
                 none source_result(item.rest.source_expect(")"), list(item.value))
                 some(after)
@@ -2739,7 +2800,7 @@ chapter Orchard
                 some(after) source_parse_type(after)
                 none
                   if optional source_result(name.rest, source_type("Nothing"))
-                    source_error(name.rest, "Expected a parameter type"))
+                    fail(CompilerError.expected_parameter_type(name.rest.index)))
               field = SourceField(name = name.value, type = type.value)
               type.rest.source_take(",") %(
                 none source_result(type.rest.source_expect(closing), list(field))
@@ -2833,7 +2894,7 @@ chapter Orchard
             some(after) source_if(after, parse)
             none
               name = start.source_require_name()
-              _ = assert(name.value != "_", "The discard binding cannot be read.")
+              _ = assert(name.value != "_", CompilerError.read_discard)
               source_result(name.rest, SourceExpression.name(name.value)))
       text
         Bindings preceding a value form a block. Parsing a binding's value stops
@@ -2908,7 +2969,7 @@ chapter Orchard
                   source_result(args.rest, some(args.value)))
               types.rest.source_take("(") %(
                 none
-                  if types.value is some source_error(types.rest, "Expected a call after type arguments")
+                  if types.value is some fail(CompilerError.expected_token(tuple(types.rest.index, "(")))
                     none[SourceParsed[SourceExpression]]()
                 some(after)
                   args = source_call_arguments(after, parse)
@@ -2936,16 +2997,18 @@ chapter Orchard
             none source_result(p, value)
             some(next) source_parse_suffixes(next.rest, next.value, precedence))
       text
-        An eval cell must end after one expression. Bare declarations are
-        rejected. Use do to group local bindings inside an eval cell.
+        An eval cell contains an expression, optionally preceded by local
+        bindings. These bindings are available only within the cell.
       code
         parse_eval(source: String) SourceExpression =
-          start = source_parser(source)
-          binding = start.source_name().flat_map(\ name: SourceParsed[String] -> name.rest.source_binding_equals())
-          _ = assert(binding is none, "Eval cells contain an expression, not a declaration.")
-          parsed = source_parse_expression(start, 0 - 1)
+          parsed = source_parse_expression(source_parser(source), 0 - 1)
           _ = if parsed.rest.source_skip().source_current() == 0 nothing
-            source_error(parsed.rest, "Expected the end of the eval expression")
+            fail(CompilerError.expected_eval_end(parsed.rest.index))
+          _ = parsed.value %(
+            block(expressions)
+              if do(expressions.last() is binding)
+                fail(CompilerError.expected_eval_expression(parsed.rest.index)) nothing
+            default nothing)
           parsed.value
     chapter Parsing declarations
       text
@@ -2971,8 +3034,8 @@ chapter Orchard
                       source_result(fields.rest, SourceTypeKind.variant(fields.value))
                     none
                       alias = source_parse_type(after)
-                      _ = assert(alias.value.name == "fun", "Only function type aliases are supported.")
-                      _ = assert(parameters.value.is_empty(), "Function aliases cannot declare type parameters.")
+                      _ = assert(alias.value.name == "fun", CompilerError.invalid_type_alias)
+                      _ = assert(parameters.value.is_empty(), CompilerError.generic_type_alias)
                       source_result(alias.rest, SourceTypeKind.alias(alias.value)))))
           source_result(declaration.rest, SourceDefinition.type(SourceTypeDeclaration(
             name = name.value, parameters = parameters.value, kind = declaration.value)))
@@ -2985,7 +3048,7 @@ chapter Orchard
           c = start.source_current()
           if c >= 65 and c <= 90 source_type_declaration(start)
             do(
-              name = start.source_name() or do(start.source_operator() or source_error(start, "Expected a definition"))
+              name = start.source_name() or do(start.source_operator() or fail(CompilerError.expected_definition(start.index)))
               name.rest.source_binding_equals() %(
                 some(after)
                   value = source_parse_expression(after, 0 - 1)
@@ -2995,7 +3058,7 @@ chapter Orchard
                   arguments = source_fields(parameters.rest.source_expect("("), ")", false)
                   return_start = arguments.rest.source_skip()
                   _ = if return_start.source_current() == 0 or do(return_start.source_take("=") is some)
-                    source_error(return_start, "Expected a return type") nothing
+                    fail(CompilerError.expected_return_type(return_start.index)) nothing
                   returns = source_parse_type(return_start)
                   body_start = returns.rest.source_expect("=")
                   body = body_start.source_take("...") %(
@@ -3014,7 +3077,6 @@ chapter Orchard
           if p.source_skip().source_current() == 0 list[SourceDefinition]()
             do(
               next = source_declaration(p)
-              _ = assert(next.rest.index > p.index, "Declaration parser made no progress.")
               list(next.value).push_all(source_declarations(next.rest)))
       code
         parse_code(source: String) List[SourceDefinition] = source_declarations(source_parser(source))
@@ -3090,6 +3152,9 @@ chapter Orchard
           types = name_map[CompilerType](), functions = name_map[List[CompilerFunction]](),
           globals = name_map[CompilerGlobal]())
       code
+        keys[A](map: NameMap[A]) List[String] =
+          map.entries().iter().map(\ entry: NameEntry[A] -> entry.name).to_list()
+      code
         source_has(names: List[String], name: String) Bool = names.iter().any(\ item: String -> item == name)
       text
         Types are displayed structurally. Eval results use this description
@@ -3102,6 +3167,131 @@ chapter Orchard
           if type.name == "fun"
             "fun(" + source_types_text(type.arguments.without_last()) + ") " + type.arguments.last().format()
             type.name + if type.arguments.is_empty() "" "[" + source_types_text(type.arguments) + "]"
+    chapter Formatting compiler errors
+      text
+        Rank names by edit distance. Compare spellings to break ties so the
+        order stays stable regardless of how names enter scope.
+      code
+        compiler_name_distance(a: List[Byte], b: List[Byte]) Int =
+          initial = do(0..=b.length()).iter().to_list()
+          row = a.iter().indexed().fold(initial, \ previous: List[Int], left: Indexed[Byte] ->
+            b.iter().indexed().fold(list(left.index + 1), \ current: List[Int], right: Indexed[Byte] ->
+              replace = previous.get(right.index) + if left.item == right.item 0 1
+              edits = min(previous.get(right.index + 1), current.last()) + 1
+              current.push(min(replace, edits))))
+          row.last()
+      code
+        compiler_name_before(a: List[Byte], b: List[Byte], index: Int) Bool =
+          if index == b.length() false
+          if index == a.length() true
+          if a.get(index) == b.get(index) compiler_name_before(a, b, index + 1)
+            a.get(index).to_int() < b.get(index).to_int()
+      code
+        CompilerNameSuggestion = struct(name: String, distance: Int)
+      code
+        compiler_insert_suggestion(best: List[CompilerNameSuggestion], candidate: CompilerNameSuggestion) List[CompilerNameSuggestion] =
+          if best.is_empty() list(candidate)
+            do(
+              first = best.first()
+              if candidate.distance < first.distance or do(candidate.distance == first.distance
+                and compiler_name_before(candidate.name.bytes(), first.name.bytes(), 0))
+                list(candidate).push_all(best)
+                list(first).push_all(compiler_insert_suggestion(best.without_first(), candidate)))
+      code
+        suggestions(error: CompilerUnknownName) String =
+          query = error.name.bytes()
+          best = error.candidates.iter().fold(list[CompilerNameSuggestion](),
+            \ best: List[CompilerNameSuggestion], name: String ->
+              candidate = CompilerNameSuggestion(name, distance = compiler_name_distance(query, name.bytes()))
+              compiler_insert_suggestion(best, candidate).iter().take(5).to_list())
+          if best.is_empty() ""
+            best.iter().fold("\nDid you mean:", \ text: String, item: CompilerNameSuggestion -> text + "\n  " + item.name)
+      code
+        format(signature: SourceSignature) String =
+          parameters = signature.parameters.iter().fold("", \ text: String, name: String ->
+            if text == "" name text + ", " + name)
+          arguments = signature.arguments.iter().fold("", \ text: String, field: SourceField ->
+            argument = field.name + ": " + field.type.format()
+            if text == "" argument text + ", " + argument)
+          signature.name + do(if parameters == "" "" "[" + parameters + "]")
+            + "(" + arguments + ") " + signature.returns.format()
+      code
+        compiler_location(index: Int) String = " (character " + index.format() + ")"
+      code
+        compiler_error(payload: Dynamic) Maybe[CompilerError] =
+          if payload.dynamic_type() == type[CompilerError]() some(payload.to_static[CompilerError]())
+            none[CompilerError]()
+      code
+        compiler_crash_text(payload: Dynamic) String =
+          if payload.dynamic_type() == type[String]() payload.to_static[String]()
+            compiler_error(payload) %(
+              some(error) format(error)
+              none "Crashed with a value of type " + payload.dynamic_type().name() + ".")
+        format(error: CompilerError) String =
+          error %(
+            unknown_variable(details) "Unknown variable " + details.name + "." + suggestions(details)
+            unknown_function(details) "Unknown function " + details.name + "." + suggestions(details)
+            no_matching_function(details)
+              heading = "No matching function " + details.name + "(" + source_types_text(details.arguments) + ").\nAvailable overloads:"
+              details.candidates.iter().fold(heading, \ text: String, signature: SourceSignature ->
+                text + "\n  " + format(signature))
+            initializer_crashed(details) "Initializer " + details.a + ": " + compiler_crash_text(details.b)
+            expected_token(location) "Expected " + location.b + compiler_location(location.a)
+            expected_name(index) "Expected a name" + compiler_location(index)
+            expected_type_name(index) "Expected an uppercase type name" + compiler_location(index)
+            invalid_type_parameter "Type parameters must be names."
+            decimal_precision "Too many decimal places."
+            unterminated_string(index) "Unterminated string literal" + compiler_location(index)
+            unknown_string_escape(index) "Unknown string escape" + compiler_location(index)
+            expected_string_continuation "A continued string line needs a single quote."
+            expected_parameter_type(index) "Expected a parameter type" + compiler_location(index)
+            read_discard "The discard binding cannot be read."
+            expected_eval_end(index) "Expected the end of the eval expression" + compiler_location(index)
+            expected_eval_expression(index) "Expected an expression after the local bindings" + compiler_location(index)
+            invalid_type_alias "Only function type aliases are supported."
+            generic_type_alias "Function aliases cannot declare type parameters."
+            expected_definition(index) "Expected a definition" + compiler_location(index)
+            expected_return_type(index) "Expected a return type" + compiler_location(index)
+            applied_type_parameter "A type parameter cannot have arguments."
+            unknown_type(name) "Unknown type " + name + "."
+            wrong_type_arity(name) "Wrong number of type arguments for " + name + "."
+            cyclic_alias(name) "Cyclic type alias " + name + "."
+            incompatible_branches(types) "Incompatible branch types: " + types.a.format() + " and " + types.b.format() + "."
+            expected_enum_value(type) "Expected an enum, got " + type.format() + "."
+            expected_record_value(type) "Expected a record, got " + type.format() + "."
+            fieldless_type(type) "Cannot access fields of " + type.format() + "."
+            unknown_member(name) "Unknown field or variant " + name + "."
+            explicit_type_arguments_on_value "Function values cannot take type arguments."
+            not_callable(type) "Cannot call " + type.format() + "."
+            wrong_argument_count "Wrong number of function arguments."
+            argument_type_mismatch(types) "Function argument expects " + types.a.format() + ", got " + types.b.format() + "."
+            ambiguous_call(name) "Ambiguous function call " + name + "."
+            duplicate_field(name) "Duplicate field " + name + "."
+            missing_field(name) "Missing field " + name + "."
+            incompatible_constructor_inference(name) "Cannot infer type arguments for " + name + "."
+            missing_constructor_inference(detail) "Cannot infer " + detail.a + " for " + detail.b + "."
+            expected_record_type "Expected a record type."
+            field_type_mismatch(detail) "Field " + detail.a + " expects " + detail.b.format() + ", got " + detail.c.format() + "."
+            expected_enum_type "Expected an enum type."
+            variant_type_mismatch(detail) "Variant " + detail.a + " expects " + detail.b.format() + ", got " + detail.c.format() + "."
+            duplicate_lambda_parameter(name) "Duplicate lambda parameter " + name + "."
+            duplicate_case(name) "Duplicate case " + name + "."
+            non_exhaustive_match(type) "Non-exhaustive match on " + type.format() + "."
+            unknown_primitive_type(name) "Unknown primitive type " + name + "."
+            literal_requires_primitive(name) "Literal requires primitive " + name + "."
+            duplicate_name(name) "Duplicate name " + name + "."
+            type_parameter_conflict(name) "Type parameter conflicts with type " + name + "."
+            unknown_builtin_type(name) "Unknown builtin type " + name + "."
+            wrong_builtin_arity "Wrong builtin type arity."
+            unknown_builtin(name) "Unknown builtin " + name + "."
+            builtin_return_mismatch(name) "Incorrect builtin return type for " + name + "."
+            duplicate_signature(name) "Duplicate function signature " + name + "."
+            duplicate_type(name) "Duplicate type " + name + "."
+            return_type_mismatch(detail) "Function " + detail.a + " returns " + detail.b.format() + ", expected " + detail.c.format() + "."
+            abi_changed(name) "The runtime ABI of " + name + " changed."
+            initializer_fuel(name) "Initializer " + name + " ran out of fuel."
+            internal(message) "Internal compiler error: " + message)
+    chapter Resolving types
       text
         Substitution replaces declared type parameters without changing the
         structure of unrelated types.
@@ -3109,13 +3299,13 @@ chapter Orchard
         source_substitute(type: SourceType, substitutions: NameMap[SourceType]) SourceType =
           substitutions.lookup(type.name) %(
             some(value)
-              _ = assert(type.arguments.is_empty(), "A type parameter cannot have arguments.")
+              _ = assert(type.arguments.is_empty(), CompilerError.applied_type_parameter)
               value
             none SourceType(name = type.name, arguments = type.arguments.iter().map(
               \ argument: SourceType -> source_substitute(argument, substitutions)).to_list()))
       code
         source_substitutions(parameters: List[String], types: List[SourceType]) NameMap[SourceType] =
-          _ = assert(parameters.length() == types.length(), "Wrong number of type arguments.")
+          _ = assert(parameters.length() == types.length(), CompilerError.internal("Wrong number of types for substitution."))
           zip(parameters.iter(), types.iter()).fold(name_map[SourceType](),
             \ map: NameMap[SourceType], pair: Tuple2[String, SourceType] -> map.put(pair.a, pair.b))
       text
@@ -3126,21 +3316,20 @@ chapter Orchard
           parameters: List[String], aliases: List[String]) SourceType =
           if source_has(parameters, type.name)
             do(
-              _ = assert(type.arguments.is_empty(), "Type parameters cannot have arguments.")
+              _ = assert(type.arguments.is_empty(), CompilerError.applied_type_parameter)
               type)
           if type.name == "fun"
             do(
-              _ = assert(type.arguments.is_not_empty(), "A function type needs a return type.")
               SourceType(name = type.name, arguments = type.arguments.iter().map(
                 \ argument: SourceType -> source_resolve(argument, environment, parameters, aliases)).to_list()))
             do(
-              declared = environment.types.lookup(type.name) or crash("Unknown type " + type.name + ".")
+              declared = environment.types.lookup(type.name) or fail(CompilerError.unknown_type(type.name))
               definition = declared.declaration
               _ = assert(type.arguments.length() == definition.parameters.length(),
-                "Wrong number of type arguments for " + type.name + ".")
+                CompilerError.wrong_type_arity(type.name))
               definition.kind %(
                 alias(target)
-                  _ = assert(not(source_has(aliases, type.name)), "Cyclic type alias " + type.name + ".")
+                  _ = assert(not(source_has(aliases, type.name)), CompilerError.cyclic_alias(type.name))
                   concrete = source_substitute(target, source_substitutions(definition.parameters, type.arguments))
                   source_resolve(concrete, environment, parameters, aliases.push(type.name))
                 default SourceType(name = type.name, arguments = type.arguments.iter().map(
@@ -3157,7 +3346,7 @@ chapter Orchard
         source_join(a: SourceType, b: SourceType) SourceType =
           if a.name == "Never" b
           if b.name == "Never" a
-          if a == b a crash("Incompatible branch types: " + a.format() + " and " + b.format() + ".")
+          if a == b a fail(CompilerError.incompatible_branches(tuple(a, b)))
       text
         Generic inference unifies a signature pattern with an actual argument.
         Conflicting substitutions reject that overload instead of mutating a
@@ -3196,8 +3385,7 @@ chapter Orchard
         CompilerReflected = struct(entries: NameMap[TypeDefinition], key: String)
       code
         compiler_reflection(environment: CompilerEnvironment, source: SourceType,
-          entries: NameMap[TypeDefinition], depth: Int) CompilerReflected =
-          _ = assert(depth < 128, "Type reflection expansion limit exceeded.")
+          entries: NameMap[TypeDefinition]) CompilerReflected =
           type = source_resolve(source, environment, list[String]())
           key = type.format()
           if entries.lookup(key) is some CompilerReflected(entries, key)
@@ -3207,21 +3395,21 @@ chapter Orchard
                 do(
                   fields = type.arguments.iter().fold(CompilerReflected(entries = initial, key),
                     \ state: CompilerReflected, argument: SourceType ->
-                      next = compiler_reflection(environment, argument, state.entries, depth + 1)
+                      next = compiler_reflection(environment, argument, state.entries)
                       CompilerReflected(entries = next.entries, key))
                   shape = TypeShape.function(FunctionTypeDefinition(
                     arguments = type.arguments.without_last().iter().map(\ argument: SourceType -> argument.format()).to_list(),
                     returns = type.arguments.last().format()))
                   CompilerReflected(entries = fields.entries.put(key, TypeDefinition(name = key, shape)), key))
                 do(
-                  declaration = environment.types.lookup(type.name).unwrap().declaration
+                  declaration = do(environment.types.lookup(type.name) or fail(CompilerError.unknown_type(type.name))).declaration
                   substitutions = source_substitutions(declaration.parameters, type.arguments)
                   fields = declaration.kind %(record(fields) fields variant(fields) fields default list[SourceField]())
                   concrete = fields.iter().map(\ field: SourceField -> SourceField(name = field.name,
                     type = source_resolve(source_substitute(field.type, substitutions), environment, list[String]()))).to_list()
                   dependencies = if type.name == "List" type.arguments concrete.iter().map(\ field: SourceField -> field.type).to_list()
                   updated = dependencies.iter().fold(initial, \ current: NameMap[TypeDefinition], dependency: SourceType ->
-                    compiler_reflection(environment, dependency, current, depth + 1).entries)
+                    compiler_reflection(environment, dependency, current).entries)
                   reflected = concrete.iter().map(\ field: SourceField -> TypeFieldDefinition(name = field.name, type = field.type.format())).to_list()
                   shape = declaration.kind %(
                     record TypeShape.struct(reflected)
@@ -3235,12 +3423,12 @@ chapter Orchard
                       if type.name == "Dynamic" TypeShape.dynamic
                       if type.name == "Type" TypeShape.type
                         TypeShape.opaque
-                    alias crash("Unresolved reflected alias."))
+                    alias fail(CompilerError.internal("Unresolved alias during reflection.")))
                   CompilerReflected(entries = updated.put(key, TypeDefinition(name = key, shape)), key)))
       code
         compiler_reflect(environment: CompilerEnvironment, source: SourceType) Type =
           garbage_collect(\ ->
-            reflected = compiler_reflection(environment, source, name_map[TypeDefinition](), 0)
+            reflected = compiler_reflection(environment, source, name_map[TypeDefinition]())
             type_snapshot(reflected.entries.entries().iter().map(\ entry: NameEntry[TypeDefinition] -> entry.value).to_list(), reflected.key))
       text
         Function signatures provide a shared snapshot for their argument and
@@ -3331,26 +3519,26 @@ chapter Orchard
         declared fields. Aliases are resolved before a field is used.
       code
         compiler_fields(checker: CompilerChecker, type: SourceType, variants: Bool) List[SourceField] =
-          definition = checker.environment.types.lookup(type.name) or crash("Unknown type " + type.name + ".")
+          definition = checker.environment.types.lookup(type.name) or fail(CompilerError.unknown_type(type.name))
           fields = definition.declaration.kind %(
-            record(fields) if variants crash("Expected an enum, got " + type.format() + ".") fields
-            variant(fields) if variants fields crash("Expected a record, got " + type.format() + ".")
-            default crash("Cannot access fields of " + type.format() + "."))
+            record(fields) if variants fail(CompilerError.expected_enum_value(type)) fields
+            variant(fields) if variants fields fail(CompilerError.expected_record_value(type))
+            default fail(CompilerError.fieldless_type(type)))
           substitutions = source_substitutions(definition.declaration.parameters, type.arguments)
           fields.iter().map(\ field: SourceField -> SourceField(name = field.name,
             type = source_resolve(source_substitute(field.type, substitutions),
               checker.environment, checker.parameters))).to_list()
       code
-        compiler_field_index(fields: List[SourceField], name: String) Int =
+        field_index(fields: List[SourceField], name: String) Int =
           fields.iter().indexed().filter(\ item: Indexed[SourceField] -> item.item.name == name)
             .get_maybe(0).map(\ item: Indexed[SourceField] -> item.index)
-            or crash("Unknown field or variant " + name + ".")
+            or fail(CompilerError.unknown_member(name))
       code
         compiler_check_field(checker: CompilerChecker, value: CompilerChecked, name: String) CompilerChecked =
           if value.type.name == "Never" value
             do(
               fields = compiler_fields(checker, value.type, false)
-              index = compiler_field_index(fields, name)
+              index = field_index(fields, name)
               CompilerChecked(type = fields.get(index).type,
                 expression = runtime_field(value.expression, name), locals = value.locals))
       text
@@ -3375,15 +3563,15 @@ chapter Orchard
       code
         compiler_check_invoke(checker: CompilerChecker, callee: CompilerChecked,
           arguments: List[SourceExpression], types: Maybe[List[SourceType]], check: CompilerCheck) CompilerChecked =
-          _ = assert(types is none, "Function values cannot take type arguments.")
-          _ = assert(callee.type.name == "fun", "Cannot call " + callee.type.format() + ".")
+          _ = assert(types is none, CompilerError.explicit_type_arguments_on_value)
+          _ = assert(callee.type.name == "fun", CompilerError.not_callable(callee.type))
           expected = callee.type.arguments.without_last()
-          _ = assert(expected.length() == arguments.length(), "Wrong number of function arguments.")
+          _ = assert(expected.length() == arguments.length(), CompilerError.wrong_argument_count)
           values = compiler_check_list(checker.with_locals(callee.locals), arguments, check)
           _ = zip(expected.iter(), values.values.iter()).fold(nothing,
             \ ignored: Nothing, pair: Tuple2[SourceType, CompilerChecked] ->
               assert(source_accepts(pair.a, pair.b.type),
-                "Function argument expects " + pair.a.format() + ", got " + pair.b.type.format() + "."))
+                CompilerError.argument_type_mismatch(tuple(pair.a, pair.b.type))))
           returns = if values.values.iter().any(\ value: CompilerChecked -> value.type.name == "Never")
             source_type("Never") callee.type.arguments.last()
           code = runtime_call(callee.expression, values.values.iter().map(
@@ -3394,6 +3582,12 @@ chapter Orchard
         the chosen function. More than one matching candidate is an error.
       code
         CompilerOverload = struct(function: CompilerFunction, substitutions: NameMap[SourceType])
+      code
+        variable_names(checker: CompilerChecker) List[String] =
+          locals = keys(checker.locals).iter().filter(\ name: String -> name != "$primary").to_list()
+          globals = keys(checker.environment.globals).iter()
+            .filter(\ name: String -> checker.locals.lookup(name) is none).to_list()
+          locals.push_all(globals)
       code
         compiler_match_overload(checker: CompilerChecker, function: CompilerFunction,
           values: List[CompilerChecked], explicit: Maybe[List[SourceType]]) Maybe[CompilerOverload] =
@@ -3417,12 +3611,14 @@ chapter Orchard
       code
         compiler_select_overload(checker: CompilerChecker, name: String,
           values: List[CompilerChecked], explicit: Maybe[List[SourceType]]) CompilerOverload =
-          candidates = checker.environment.functions.lookup(name) or list[CompilerFunction]()
+          candidates = checker.environment.functions.lookup(name) or fail(
+            CompilerError.unknown_function(CompilerUnknownName(name, candidates = keys(checker.environment.functions))))
           matches = candidates.iter().filter_map(\ candidate: CompilerFunction ->
             compiler_match_overload(checker, candidate, values, explicit)).take(2).to_list()
-          if matches.is_empty() crash("No matching function " + name + "(" + source_types_text(
-            values.iter().map(\ value: CompilerChecked -> value.type).to_list()) + ").")
-          if matches.length() > 1 crash("Ambiguous function call " + name + ".") matches.first()
+          if matches.is_empty() fail(CompilerError.no_matching_function(CompilerOverloadError(name, arguments =
+            values.iter().map(\ value: CompilerChecked -> value.type).to_list(), candidates =
+            candidates.iter().map(\ candidate: CompilerFunction -> candidate.signature).to_list())))
+          if matches.length() > 1 fail(CompilerError.ambiguous_call(name)) matches.first()
       text
         Calls select a concrete specialization. Previously compiled functions
         are embedded as typed values; recursive source functions use typed
@@ -3479,8 +3675,8 @@ chapter Orchard
           check: CompilerCheck) CompilerCheckedFields =
           fields.iter().fold(CompilerCheckedFields(values = name_map[CompilerChecked](), locals = checker.locals),
             \ state: CompilerCheckedFields, field: SourceNamed ->
-              _ = compiler_field_index(allowed, field.name)
-              _ = assert(state.values.lookup(field.name) is none, "Duplicate field " + field.name + ".")
+              _ = field_index(allowed, field.name)
+              _ = assert(state.values.lookup(field.name) is none, CompilerError.duplicate_field(field.name))
               value = check(checker.with_locals(state.locals), field.value)
               CompilerCheckedFields(values = state.values.put(field.name, value), locals = value.locals))
       text
@@ -3495,25 +3691,25 @@ chapter Orchard
             do(
               inferred = fields.iter().fold(some(name_map[SourceType]()),
                 \ state: Maybe[NameMap[SourceType]], field: SourceField ->
-                  value = values.lookup(field.name) or crash("Missing field " + field.name + ".")
+                  value = values.lookup(field.name) or fail(CompilerError.missing_field(field.name))
                   pattern = source_resolve(field.type, checker.environment, declaration.parameters)
                   state.flat_map(\ map: NameMap[SourceType] ->
                     source_infer(pattern, value.type, declaration.parameters, map)))
-                or crash("Cannot infer type arguments for " + type.name + ".")
+                or fail(CompilerError.incompatible_constructor_inference(type.name))
               arguments = declaration.parameters.iter().map(\ name: String ->
-                inferred.lookup(name) or crash("Cannot infer " + name + " for " + type.name + ".")).to_list()
+                inferred.lookup(name) or fail(CompilerError.missing_constructor_inference(tuple(name, type.name)))).to_list()
               source_resolve(SourceType(name = type.name, arguments), checker.environment, checker.parameters))
       code
         compiler_check_record(checker: CompilerChecker, make: SourceRecord, check: CompilerCheck) CompilerChecked =
-          definition = checker.environment.types.lookup(make.type.name) or crash("Unknown type " + make.type.name + ".")
-          fields = definition.declaration.kind %(record(fields) fields default crash("Expected a record type."))
+          definition = checker.environment.types.lookup(make.type.name) or fail(CompilerError.unknown_type(make.type.name))
+          fields = definition.declaration.kind %(record(fields) fields default fail(CompilerError.expected_record_type))
           values = compiler_check_named(checker, make.fields, fields, check)
           concrete = compiler_constructor_type(checker, make.type, definition.declaration, fields, values.values)
           expected = compiler_fields(checker, concrete, false)
           ordered = expected.iter().map(\ field: SourceField ->
-            value = values.values.lookup(field.name) or crash("Missing field " + field.name + ".")
+            value = values.values.lookup(field.name) or fail(CompilerError.missing_field(field.name))
             _ = assert(source_accepts(field.type, value.type),
-              "Field " + field.name + " expects " + field.type.format() + ", got " + value.type.format() + ".")
+              CompilerError.field_type_mismatch(tuple(field.name, field.type, value.type)))
             value).to_list()
           result = if ordered.iter().any(\ value: CompilerChecked -> value.type.name == "Never")
             source_type("Never") concrete
@@ -3524,16 +3720,16 @@ chapter Orchard
         layout as values produced by bootstrap compilation.
       code
         compiler_check_variant(checker: CompilerChecker, make: SourceVariant, check: CompilerCheck) CompilerChecked =
-          definition = checker.environment.types.lookup(make.type.name) or crash("Unknown type " + make.type.name + ".")
-          fields = definition.declaration.kind %(variant(fields) fields default crash("Expected an enum type."))
-          index = compiler_field_index(fields, make.name)
+          definition = checker.environment.types.lookup(make.type.name) or fail(CompilerError.unknown_type(make.type.name))
+          fields = definition.declaration.kind %(variant(fields) fields default fail(CompilerError.expected_enum_type))
+          index = field_index(fields, make.name)
           value = check(checker, make.value)
           field = fields.get(index)
           concrete = compiler_constructor_type(checker, make.type, definition.declaration,
             list(field), name_map[CompilerChecked]().put(field.name, value))
           expected = compiler_fields(checker, concrete, true).get(index).type
           _ = assert(source_accepts(expected, value.type),
-            "Variant " + make.name + " expects " + expected.format() + ", got " + value.type.format() + ".")
+            CompilerError.variant_type_mismatch(tuple(make.name, expected, value.type)))
           CompilerChecked(type = if value.type.name == "Never" source_type("Never") concrete,
             locals = value.locals, expression = runtime_variant(concrete, make.name, value.expression, checker.environment))
       text
@@ -3545,7 +3741,7 @@ chapter Orchard
             type = source_resolve(field.type, checker.environment, checker.parameters))).to_list()
           names = arguments.iter().map(\ field: SourceField -> field.name).to_list()
           _ = names.iter().fold(list[String](), \ previous: List[String], name: String ->
-            _ = assert(not(source_has(previous, name)), "Duplicate lambda parameter " + name + ".")
+            _ = assert(not(source_has(previous, name)), CompilerError.duplicate_lambda_parameter(name))
             previous.push(name))
           locals = arguments.iter().fold(checker.locals,
             \ scope: NameMap[SourceType], field: SourceField -> scope.put(field.name, field.type))
@@ -3575,9 +3771,9 @@ chapter Orchard
           check: CompilerCheck) CompilerCases =
           arms.iter().fold(CompilerCases(values = list[CompilerCase](), type = source_type("Never")),
             \ state: CompilerCases, arm: SourceCase ->
-              index = compiler_field_index(fields, arm.name)
+              index = field_index(fields, arm.name)
               _ = assert(not(state.values.iter().any(\ item: CompilerCase -> item.index == index)),
-                "Duplicate case " + arm.name + ".")
+                CompilerError.duplicate_case(arm.name))
               scope = arm.binding.map(\ name: String -> checker.locals.put(name, fields.get(index).type)) or checker.locals
               body = check(checker.with_locals(scope), arm.body)
               CompilerCases(values = state.values.push(CompilerCase(index, binding = arm.binding, body)),
@@ -3602,7 +3798,7 @@ chapter Orchard
               arms = compiler_check_cases(scope, match.cases, fields, check)
               alternative = match.otherwise.map(\ expression: SourceExpression -> check(scope, expression))
               _ = assert(do(alternative is some) or arms.values.length() == fields.length(),
-                "Non-exhaustive match on " + value.type.format() + ".")
+                CompilerError.non_exhaustive_match(value.type))
               result = alternative.map(\ other: CompilerChecked -> source_join(arms.type, other.type)) or arms.type
               code = CompilerExpression.ready(\ lowering: CompilerLowering -> Expr.switch(Switch(
                 value = compiler_build(value.expression, lowering),
@@ -3618,8 +3814,8 @@ chapter Orchard
         generated code. Helpers above handle all compound forms.
       code
         compiler_literal(checker: CompilerChecker, type: String, expression: CompilerExpression) CompilerChecked =
-          definition = checker.environment.types.lookup(type) or crash("Unknown primitive type " + type + ".")
-          _ = assert(definition.declaration.kind is primitive, "Literal requires primitive " + type + ".")
+          definition = checker.environment.types.lookup(type) or fail(CompilerError.unknown_primitive_type(type))
+          _ = assert(definition.declaration.kind is primitive, CompilerError.literal_requires_primitive(type))
           checker.checked(source_type(type), expression)
       code
         compiler_check(checker: CompilerChecker, expression: SourceExpression) CompilerChecked =
@@ -3634,16 +3830,8 @@ chapter Orchard
                 none
                   checker.environment.globals.lookup(name) %(
                     some(value) checker.checked(value.type, runtime_dynamic(value.value))
-                    none
-                      functions = checker.environment.functions.lookup(name) or crash("Unknown name " + name + ".")
-                      _ = assert(functions.length() == 1, "Ambiguous function value " + name + ".")
-                      function = functions.first()
-                      signature = function.signature
-                      _ = assert(signature.parameters.is_empty(), "Function value needs concrete type arguments.")
-                      type = SourceType(name = "fun", arguments = signature.arguments.iter().map(
-                        \ field: SourceField -> field.type).to_list().push(signature.returns))
-                      checker.checked(type, CompilerExpression.ready(\ lowering: CompilerLowering ->
-                        lowering.instantiate(function, name_map[SourceType](), lowering)))))
+                    none fail(CompilerError.unknown_variable(CompilerUnknownName(name,
+                      candidates = variable_names(checker))))))
             call(call) compiler_check_call(checker, call, check)
             lambda(lambda) compiler_check_lambda(checker, lambda, check)
             record(make) compiler_check_record(checker, make, check)
@@ -3686,14 +3874,14 @@ chapter Orchard
       code
         source_unique_names(names: List[String]) Nothing =
           _ = names.iter().fold(list[String](), \ seen: List[String], name: String ->
-            _ = assert(not(source_has(seen, name)), "Duplicate name " + name + ".")
+            _ = assert(not(source_has(seen, name)), CompilerError.duplicate_name(name))
             seen.push(name))
           nothing
       code
         compiler_validate_parameters(environment: CompilerEnvironment, parameters: List[String]) Nothing =
           _ = source_unique_names(parameters)
           _ = parameters.iter().fold(nothing, \ ignored: Nothing, name: String ->
-            assert(environment.types.lookup(name) is none, "Type parameter conflicts with type " + name + "."))
+            assert(environment.types.lookup(name) is none, CompilerError.type_parameter_conflict(name)))
           nothing
       code
         compiler_validate_type(environment: CompilerEnvironment, declaration: SourceTypeDeclaration) Nothing =
@@ -3701,11 +3889,11 @@ chapter Orchard
           declaration.kind %(
             primitive
               allowed = list("Int", "Float", "Byte", "String", "List", "Dynamic", "Type")
-              _ = assert(source_has(allowed, declaration.name), "Unknown builtin type " + declaration.name + ".")
+              _ = assert(source_has(allowed, declaration.name), CompilerError.unknown_builtin_type(declaration.name))
               assert(declaration.parameters.length() == do(if declaration.name == "List" 1 0),
-                "Wrong builtin type arity.")
+                CompilerError.wrong_builtin_arity)
             alias(type)
-              _ = assert(declaration.parameters.is_empty(), "Function aliases cannot have parameters.")
+              _ = assert(declaration.parameters.is_empty(), CompilerError.generic_type_alias)
               ignore(source_resolve(type, environment, list[String](), list(declaration.name)))
             record(fields)
               _ = source_unique_names(fields.iter().map(\ field: SourceField -> field.name).to_list())
@@ -3725,7 +3913,7 @@ chapter Orchard
               map.put(item.item, source_type("$" + item.index.format())))
           signature.arguments.iter().map(\ field: SourceField -> source_substitute(field.type, substitutions)).to_list()
       code
-        compiler_same_signature(a: SourceSignature, b: SourceSignature) Bool =
+        same_signature(a: SourceSignature, b: SourceSignature) Bool =
           a.name == b.name and a.parameters.length() == b.parameters.length()
             and compiler_signature_arguments(a).length() == compiler_signature_arguments(b).length()
             and zip(compiler_signature_arguments(a).iter(), compiler_signature_arguments(b).iter())
@@ -3769,7 +3957,7 @@ chapter Orchard
           if key == "bytes(String)" "List[Byte]"
           if key == "string(List[Byte])" "String"
           if key == "concat(String, String)" "String"
-          if key == "crash(String)" "Never"
+          if key == "crash(Dynamic)" "Never"
           if key == "bitcast_int_to_float(Int)" "Float"
           if key == "bitcast_float_to_int(Float)" "Int"
           if key == "to_float(Int)" "Float"
@@ -3806,13 +3994,13 @@ chapter Orchard
           if key == "code[T](T)" "Expr"
           if key == "name[T](T)" "String"
           if key == "arguments[T](T)" "List[FieldType]"
-          crash("Unknown builtin " + key + ".")
+          fail(CompilerError.unknown_builtin(key))
       code
         compiler_validate_builtin(signature: SourceSignature) Nothing =
           normalized = source_substitutions(signature.parameters,
             signature.parameters.iter().map(\ ignored: String -> source_type("T")).to_list())
           _ = assert(source_substitute(signature.returns, normalized).format() == compiler_builtin_return(signature),
-            "Incorrect builtin return type for " + signature.name + ".")
+            CompilerError.builtin_return_mismatch(signature.name))
           nothing
       code
         compiler_builtin_op(signature: SourceSignature) Op =
@@ -3831,7 +4019,7 @@ chapter Orchard
           if key == "bytes(String)" Op.string_bytes
           if key == "string(List[Byte])" Op.string_from_bytes
           if key == "concat(String, String)" Op.string_concat
-          if key == "crash(String)" Op.crash
+          if key == "crash(Dynamic)" Op.crash
           if key == "bitcast_int_to_float(Int)" Op.bitcast_int_to_float
           if key == "bitcast_float_to_int(Float)" Op.bitcast_float_to_int
           if key == "to_float(Int)" Op.int_to_float
@@ -3865,7 +4053,7 @@ chapter Orchard
           if key == "code[T](T)" Op.function_code
           if key == "name[T](T)" Op.function_name
           if key == "arguments[T](T)" Op.function_arguments
-          crash("Unknown operation " + key + ".")
+          fail(CompilerError.internal("No operation for builtin " + key + "."))
       code
         compiler_builtin_expression(signature: SourceSignature, parameters: List[Type], values: List[Expr]) Expr =
           key = compiler_builtin_signature(signature)
@@ -3883,8 +4071,8 @@ chapter Orchard
             \ current: CompilerEnvironment, item: Indexed[SourceFunction] ->
               signature = if validate compiler_resolve_signature(environment, item.item.signature) compiler_signature_at(environment, item.item.signature)
               previous = current.functions.lookup(signature.name) or list[CompilerFunction]()
-              _ = assert(not(previous.iter().any(\ function: CompilerFunction -> compiler_same_signature(function.signature, signature))),
-                "Duplicate function signature " + signature.name + ".")
+              _ = assert(not(previous.iter().any(\ function: CompilerFunction -> same_signature(function.signature, signature))),
+                CompilerError.duplicate_signature(signature.name))
               function = CompilerFunction(signature, executable = none[Dynamic](), definitions,
                 scope = some(environment), generation, slot = item.index)
               CompilerEnvironment(types = current.types, globals = current.globals,
@@ -3900,8 +4088,8 @@ chapter Orchard
             \ map: NameMap[SourceType], entry: NameEntry[SourceType] ->
               map.put(entry.name, source_substitute(entry.value, lowering.substitutions)))
           signature = function.signature
-          parameters = signature.parameters.iter().map(\ name: String -> concrete.lookup(name).unwrap()).to_list()
-          original = function.scope or crash("Missing function declaration scope.")
+          parameters = signature.parameters.iter().map(\ name: String -> concrete.lookup(name) or fail(CompilerError.internal("Missing type substitution for " + name + "."))).to_list()
+          original = function.scope or fail(CompilerError.internal("Missing function declaration scope."))
           caller = lowering.environment or original
           types = caller.types.entries().iter().fold(original.types,
             \ map: NameMap[CompilerType], entry: NameEntry[CompilerType] -> map.put(entry.name, entry.value))
@@ -3930,13 +4118,11 @@ chapter Orchard
                       Expr.functions(FunctionsExpr(bindings = list(FunctionBinding(name = signature.name, type = compiler_reflect(scope, function_type), function = lambda)),
                         body = Expr.name(FieldType(name = signature.name, type = compiler_reflect(scope, function_type)))))
                     some(source)
-                      _ = assert(lowering.expanding.length() < 128, "Monomorphization limit exceeded.")
                       environment = compiler_group(original, function.definitions, function.generation, false)
                       locals = signature.arguments.iter().fold(name_map[SourceType](),
                         \ map: NameMap[SourceType], field: SourceField -> map.put(field.name, field.type))
                       checker = CompilerChecker(environment, locals, parameters = signature.parameters, generation = function.generation)
                       body = compiler_check(checker, source)
-                      _ = assert(source_accepts(signature.returns, body.type), "Function return type mismatch.")
                       name = signature.name + do(if parameters.is_empty() "" "[" + source_types_text(parameters) + "]")
                         + "(" + source_types_text(arguments.iter().map(\ field: SourceField -> field.type).to_list()) + ")"
                       signature_type = compiler_reflect(scope, function_type)
@@ -3955,7 +4141,7 @@ chapter Orchard
       code
         compiler_function_reference(function: CompilerFunction, substitutions: NameMap[SourceType], lowering: CompilerLowering) Expr =
           types = function.signature.parameters.iter().map(\ name: String ->
-            source_substitute(substitutions.lookup(name).unwrap(), lowering.substitutions)).to_list()
+            source_substitute(substitutions.lookup(name) or fail(CompilerError.internal("Missing type substitution for " + name + ".")), lowering.substitutions)).to_list()
           previous = lowering.expanding.iter().filter(\ entry: CompilerExpansion ->
             entry.generation == function.generation and entry.slot == function.slot and entry.types.length() == types.length()
               and zip(entry.types.iter(), types.iter()).all(\ pair: Tuple2[SourceType, SourceType] -> pair.a == pair.b)).get_maybe(0)
@@ -3990,8 +4176,8 @@ chapter Orchard
                 _ = source_resolve(value.type, state.environment, list[String]())
                 runtime = compiler_execute_checked(value, compiler_initializer_fuel) %(
                   returned(value) value
-                  crashed(message) crash("Initializer " + binding.name + ": " + message)
-                  out_of_fuel crash("Initializer " + binding.name + " ran out of fuel."))
+                  crashed(message) fail(CompilerError.initializer_crashed(tuple(binding.name, message)))
+                  out_of_fuel fail(CompilerError.initializer_fuel(binding.name)))
                 if binding.name == "_" state
                   do(
                     exported = CompilerGlobal(name = binding.name, type = value.type, value = runtime, generation)
@@ -4000,29 +4186,21 @@ chapter Orchard
                     CompilerGlobals(values = state.values.push(exported), environment = next))
               default state))
       text
-        Small concrete functions are materialized eagerly for reuse. A larger
-        function keeps its checked source template when that optional step runs
-        out of fuel or reaches a specialization limit; its caller can
-        materialize it when it is actually needed. This optional cache must not
-        make a checked declaration fail to load.
+        Compile functions without type parameters before exporting the cell.
+        Evaluating the compiler-generated wrapper creates the function value.
       code
         compiler_eager(function: CompilerFunction) Maybe[Dynamic] =
           if function.signature.parameters.is_not_empty() none[Dynamic]()
-            garbage_collect(\ -> try(\ ->
+            some(garbage_collect(\ ->
               expression = compiler_function_expression(function, name_map[SourceType](), compiler_lowering())
-              expression %(
-                value(value) value
-                default compile(function.signature.name, list[FieldType](), expression).run(list[Dynamic](), compiler_eager_fuel) %(
+              compile(function.signature.name, list[FieldType](), expression)
+                .run(list[Dynamic](), max_int) %(
                   returned(value) value
                   crashed(message) crash(message)
-                  out_of_fuel crash("Function specialization ran out of fuel."))), compiler_eager_fuel)) %(
-                  returned(value) some(value)
-                  out_of_fuel none[Dynamic]()
-                  crashed none[Dynamic]())
+                  out_of_fuel fail(CompilerError.internal("Eager compilation was interrupted by the enclosing fuel limit.")))))
       text
-        Check every body and evaluate initializers transactionally. Concrete
-        functions can reuse an eager executable; the remaining declarations keep
-        their templates for specialization on demand.
+        Check every body and evaluate initializers transactionally. Generic
+        declarations keep their templates for specialization on demand.
       code
         compiler_compile_code(environment: CompilerEnvironment, definitions: List[SourceDefinition],
           generation: Int) CompilerExports =
@@ -4030,7 +4208,7 @@ chapter Orchard
             type(declaration) some(CompilerType(declaration, generation)) default none[CompilerType]())).to_list()
           type_environment = types.iter().fold(environment,
             \ current: CompilerEnvironment, type: CompilerType ->
-              _ = assert(current.types.lookup(type.declaration.name) is none, "Duplicate type " + type.declaration.name + ".")
+              _ = assert(current.types.lookup(type.declaration.name) is none, CompilerError.duplicate_type(type.declaration.name))
               CompilerEnvironment(types = current.types.put(type.declaration.name, type), functions = current.functions, globals = current.globals))
           _ = types.iter().fold(nothing, \ ignored: Nothing, type: CompilerType -> compiler_validate_type(type_environment, type.declaration))
           functions = definitions.iter().filter_map(\ definition: SourceDefinition -> definition %(
@@ -4044,25 +4222,27 @@ chapter Orchard
                 locals = signature.arguments.iter().fold(name_map[SourceType](),
                   \ map: NameMap[SourceType], field: SourceField -> map.put(field.name, field.type))
                 body = compiler_check(CompilerChecker(environment = ready, locals, parameters = signature.parameters, generation), source)
-                assert(source_accepts(signature.returns, body.type), "Function " + signature.name + " returns " + body.type.format() + ", expected " + signature.returns.format() + "."))
-            prototype = CompilerFunction(signature, executable = none[Dynamic](),
-              definitions = functions, scope = some(type_environment), generation, slot = item.index)
-            executable = compiler_eager(prototype)
-            CompilerFunction(signature, executable, definitions = functions, scope = some(type_environment), generation, slot = item.index)).to_list()
-          exports = CompilerExports(types, functions = prototypes, globals = list[CompilerGlobal]())
+                assert(source_accepts(signature.returns, body.type), CompilerError.return_type_mismatch(tuple(signature.name, body.type, signature.returns))))
+            CompilerFunction(signature, executable = none[Dynamic](), definitions = functions,
+              scope = some(type_environment), generation, slot = item.index)).to_list()
+          compiled = prototypes.iter().map(\ function: CompilerFunction ->
+            CompilerFunction(signature = function.signature, executable = compiler_eager(function),
+              definitions = function.definitions, scope = function.scope, generation = function.generation,
+              slot = function.slot)).to_list()
+          exports = CompilerExports(types, functions = compiled, globals = list[CompilerGlobal]())
           globals = compiler_compile_globals(compiler_extend(environment, exports), definitions, generation)
-          CompilerExports(types, functions = prototypes, globals = globals.values)
+          CompilerExports(types, functions = compiled, globals = globals.values)
     chapter Dependency requests
       text
         A dependency is a name lookup, including a lookup that found nothing.
         Remembering absent names lets a new declaration invalidate an earlier
         error or change overload resolution. Local variables are not globals.
       code
-        CompilerRequestKind = enum(type, function, global)
+        CompilerRequestKind = enum(type, function, global, variable_scope, function_scope)
       code
         CompilerRequest = struct(kind: CompilerRequestKind, name: String)
       code
-        CompilerStamp = struct(request: CompilerRequest, versions: List[Int])
+        CompilerStamp = struct(request: CompilerRequest, versions: List[Int], names: List[String])
       code
         compiler_request(kind: CompilerRequestKind, name: String) List[CompilerRequest] =
           list(CompilerRequest(kind, name))
@@ -4097,8 +4277,7 @@ chapter Orchard
             floating compiler_request(CompilerRequestKind.type, "Float")
             string compiler_request(CompilerRequestKind.type, "String")
             name(name) if source_has(locals, name) list[CompilerRequest]()
-              compiler_request(CompilerRequestKind.global, name).push_all(
-                if environment.globals.lookup(name) is some list[CompilerRequest]() compiler_request(CompilerRequestKind.function, name))
+              compiler_request(CompilerRequestKind.global, name)
             call(call)
               callee = call.callee %(
                 name(name)
@@ -4172,7 +4351,7 @@ chapter Orchard
         separate because a global can shadow a named function.
       code
         compiler_request_key(request: CompilerRequest) String =
-          do(request.kind %(type "t:" function "f:" global "g:")) + request.name
+          do(request.kind %(type "t:" function "f:" global "g:" variable_scope "v:" function_scope "fs:")) + request.name
       code
         compiler_unique_requests(requests: List[CompilerRequest]) List[CompilerRequest] =
           requests.iter().fold(name_map[CompilerRequest](),
@@ -4191,7 +4370,8 @@ chapter Orchard
               function environment.functions.lookup(request.name).map(\ functions: List[CompilerFunction] ->
                 CompilerEnvironment(types = scope.types, functions = scope.functions.put(request.name, functions), globals = scope.globals)) or scope
               global environment.globals.lookup(request.name).map(\ value: CompilerGlobal ->
-                CompilerEnvironment(types = scope.types, functions = scope.functions, globals = scope.globals.put(request.name, value))) or scope))
+                CompilerEnvironment(types = scope.types, functions = scope.functions, globals = scope.globals.put(request.name, value))) or scope
+              default scope))
       code
         compiler_scoped_exports(exports: CompilerExports, requests: List[CompilerRequest]) CompilerExports =
           functions = exports.functions.iter().map(\ function: CompilerFunction -> CompilerFunction(
@@ -4204,17 +4384,24 @@ chapter Orchard
             type environment.types.lookup(request.name).map(\ item: CompilerType -> list(item.generation)) or list[Int]()
             global environment.globals.lookup(request.name).map(\ item: CompilerGlobal -> list(item.generation)) or list[Int]()
             function do(environment.functions.lookup(request.name) or list[CompilerFunction]())
-              .iter().map(\ item: CompilerFunction -> item.generation).to_list())
+              .iter().map(\ item: CompilerFunction -> item.generation).to_list()
+            default list[Int]())
+      code
+        compiler_stamp(environment: CompilerEnvironment, request: CompilerRequest) CompilerStamp =
+          names = request.kind %(
+            variable_scope keys(environment.globals)
+            function_scope keys(environment.functions)
+            default list[String]())
+          CompilerStamp(request, versions = compiler_versions(environment, request), names)
       code
         compiler_stamps(environment: CompilerEnvironment, requests: List[CompilerRequest]) List[CompilerStamp] =
           compiler_unique_requests(requests).iter().map(\ request: CompilerRequest ->
-            CompilerStamp(request, versions = compiler_versions(environment, request))).to_list()
+            compiler_stamp(environment, request)).to_list()
       code
         compiler_dependencies_valid(environment: CompilerEnvironment, stamps: List[CompilerStamp]) Bool =
           stamps.iter().all(\ stamp: CompilerStamp ->
-            actual = compiler_versions(environment, stamp.request)
-            actual.length() == stamp.versions.length() and
-              zip(actual.iter(), stamp.versions.iter()).all(\ pair: Tuple2[Int, Int] -> pair.a == pair.b))
+            actual = compiler_stamp(environment, stamp.request)
+            equals(actual.versions, stamp.versions) and equals(actual.names, stamp.names))
     chapter Runtime ABI checks
       text
         Some names have a fixed representation because the host and the checked
@@ -4319,7 +4506,7 @@ chapter Orchard
             type(declaration)
               compiler_abi_type(declaration.name) %(none nothing some(expected)
                 assert(compiler_matches_abi(declaration, expected),
-                  "The runtime ABI of " + declaration.name + " changed."))
+                  CompilerError.abi_changed(declaration.name)))
             default nothing))
     chapter Cached cell artifacts
       text
@@ -4334,7 +4521,7 @@ chapter Orchard
         CompilerSyntax = enum(code: List[SourceDefinition], eval: SourceExpression)
       code
         CompilerOutput = enum(
-          none, diagnostic: String, warning: String, string: String, drawing: Drawing, type: SourceType)
+          none, diagnostic: Dynamic, warning: String, string: String, drawing: Drawing, type: SourceType)
       code
         CompilerCachedCell = struct(
           kind: CompilerCellKind, source: String, hash: Int, syntax: Maybe[CompilerSyntax],
@@ -4380,31 +4567,42 @@ chapter Orchard
         Failures are cached too. A parse failure has no environment dependency;
         a type error records the lookups that could make the code valid later.
       code
+        compiler_diagnostic_dependencies(environment: CompilerEnvironment, output: CompilerOutput) List[CompilerStamp] =
+          output %(
+            diagnostic(payload) compiler_error(payload) %(
+              some(error) error %(
+                unknown_variable compiler_stamps(environment, compiler_request(CompilerRequestKind.variable_scope, ""))
+                unknown_function compiler_stamps(environment, compiler_request(CompilerRequestKind.function_scope, ""))
+                default list[CompilerStamp]())
+              none list[CompilerStamp]())
+            default list[CompilerStamp]())
+      code
         compiler_new_cell(environment: CompilerEnvironment, kind: CompilerCellKind, source: String,
           hash: Int, generation: Int) CompilerCachedCell =
           parsed = try(\ -> kind %(
             code CompilerSyntax.code(parse_code(source))
-            eval CompilerSyntax.eval(parse_eval(source))), compiler_parse_fuel)
+            eval CompilerSyntax.eval(parse_eval(source))), max_int)
           parsed %(
             crashed(message) CompilerCachedCell(kind, source, hash, generation,
               syntax = none[CompilerSyntax](), dependencies = list[CompilerStamp](), exports = compiler_exports(),
               output = CompilerOutput.diagnostic(message), evaluated = false)
             out_of_fuel CompilerCachedCell(kind, source, hash, generation,
               syntax = none[CompilerSyntax](), dependencies = list[CompilerStamp](), exports = compiler_exports(),
-              output = if kind is code CompilerOutput.diagnostic("Parser ran out of fuel.")
-                CompilerOutput.warning("Parser ran out of fuel."), evaluated = false)
+              output = CompilerOutput.diagnostic(CompilerError.internal("Parsing was interrupted by the enclosing fuel limit.").to_dynamic()),
+              evaluated = false)
             returned(syntax)
               requests = syntax %(
                 code(definitions) compiler_definition_requests(environment, definitions)
                 eval(expression) compiler_read_expression(environment, expression, list[String]()).requests)
               dependencies = compiler_stamps(environment, requests)
-              compiled = try(\ -> compiler_compile_syntax(environment, syntax, generation), compiler_compile_fuel) %(
+              compiled = try(\ -> compiler_compile_syntax(environment, syntax, generation), max_int) %(
                 returned(value) value
                 crashed(message) CompilerCompiledCell(exports = compiler_exports(), output = CompilerOutput.diagnostic(message), evaluated = false)
                 out_of_fuel CompilerCompiledCell(exports = compiler_exports(),
-                  output = if kind is code CompilerOutput.diagnostic("Compiler ran out of fuel.")
-                    CompilerOutput.warning("Compiler ran out of fuel."), evaluated = false))
-              CompilerCachedCell(kind, source, hash, generation, syntax = some(syntax), dependencies,
+                  output = CompilerOutput.diagnostic(CompilerError.internal("Compilation was interrupted by the enclosing fuel limit.").to_dynamic()),
+                  evaluated = false))
+              CompilerCachedCell(kind, source, hash, generation, syntax = some(syntax),
+                dependencies = dependencies.push_all(compiler_diagnostic_dependencies(environment, compiled.output)),
                 exports = compiled.exports, output = compiled.output, evaluated = compiled.evaluated))
     chapter Incremental notebook evaluation
       text
@@ -4551,9 +4749,10 @@ chapter Orchard
           compiler_chapter_dependencies(input: CompilerEnvironment, dependencies: NameMap[CompilerStamp],
             stamps: List[CompilerStamp]) NameMap[CompilerStamp] =
             stamps.iter().fold(dependencies, \ map: NameMap[CompilerStamp], stamp: CompilerStamp ->
-              versions = compiler_versions(input, stamp.request)
-              if do(stamp.request.kind is function) or equals(versions, stamp.versions)
-                map.put(compiler_request_key(stamp.request), CompilerStamp(request = stamp.request, versions)) map)
+              external = compiler_stamp(input, stamp.request)
+              if do(stamp.request.kind is function) or do(stamp.request.kind is variable_scope)
+                or do(stamp.request.kind is function_scope) or equals(external.versions, stamp.versions)
+                map.put(compiler_request_key(stamp.request), external) map)
         text
           Keep dependency groups shared while editing. Flatten and deduplicate
           them only when an unchanged chapter receives a different environment.
@@ -5426,7 +5625,7 @@ chapter Orchard
         notebook_output_text(output: CompilerOutput) String = output %(
           string(value) value
           type(type) type.format()
-          diagnostic(message) "Error: " + message
+          diagnostic(error) "Error: " + compiler_crash_text(error)
           warning(message) "Warning: " + message
           default "")
       text
@@ -5440,7 +5639,7 @@ chapter Orchard
             drawing(image)
               valid = image.size.width.is_finite() and image.size.height.is_finite()
                 and image.size.width >= 0.0 and image.size.height >= 0.0
-              if valid output CompilerOutput.diagnostic("Drawing dimensions must be finite and non-negative.")
+              if valid output CompilerOutput.diagnostic("Drawing dimensions must be finite and non-negative.".to_dynamic())
             default output)
           content = checked %(
             drawing(image)
@@ -6113,7 +6312,7 @@ chapter Orchard
     code
       foo = 14326
     eval
-      format(2.pow(32) + foo)
+      format(2.3 + 5.5)
     eval
       6
     text
@@ -6128,7 +6327,9 @@ chapter Orchard
       bar = \ a: Int -> a + 4
   chapter Future work
     text
-      - make crash take a Dynamic error
+      - reflect on struct, enum
+    text
+      - (flamegraph-like) tracer
     text
       - cells with custom, interactive tools
     text
@@ -6158,8 +6359,6 @@ chapter Orchard
       - auto-formatting
     text
       - see underlying objects of values in the Notebook
-    text
-      - (flamegraph-like) tracer
     text
       - revisit syntax
     text

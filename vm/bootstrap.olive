@@ -2534,24 +2534,6 @@ yam-check-literal (\ (environment type kind value)
     (# "Literals require a builtin type" type))
    (yam-checked (yam-named-type type) "value" value))))
 
-yam-check-function-value (\ (environment name)
- (: entry (yam-map-entry (yam-function-names environment) name)
-  (: _ (assert (not-nil? entry) (# "Unknown name" name))
-   (: candidates (. 1 entry)
-    (: _ (assert (nil? (. 1 candidates)) (# "Ambiguous function value" name))
-     (: index (. 0 candidates)
-      (: function (. index (yam-functions environment))
-       (: _
-        (assert (nil? (yam-function-parameters function))
-         "Function value needs concrete type arguments")
-        (: type
-         (yam-type "fun"
-          (flatten-to-inner
-           (list-concat
-            (array-to-list (yam-field-types (yam-function-arguments function)))
-            (# (yam-function-returns function) nil))))
-         (yam-checked type "function-ref" (# index nil)))))))))))
-
 yam-check-body (\ (group context expression)
  (: kind (.0 expression)
   (: environment (yam-context-environment context)
@@ -2565,7 +2547,7 @@ yam-check-body (\ (group context expression)
     (: local (yam-map-entry (yam-context-locals context) (.1 expression))
      (if (not-nil? local) (yam-checked (.1 local) "name" (.1 expression))
       (: global (yam-map-entry (yam-globals environment) (.1 expression))
-       (if (nil? global) (yam-check-function-value environment (.1 expression))
+       (if (nil? global) (crash (# "Unknown variable" (.1 expression)))
         (yam-checked (.0 (.1 global)) "global" (.1 (.1 global)))))))
     (str= kind "block")
     (yam-check-sequence group context (.1 expression) nil
@@ -3167,6 +3149,15 @@ yam-check-function-bodies (\ (environment index)
    First come small operations on arrays and packed strings. Runtime strings
    preserve zero bytes inside the text; only trailing padding is ignored."
 
+# "Yam execution always crashes with a Dynamic. Runtime checks box their
+   message at the failure site, so a sandbox forwards the payload unchanged."
+
+yam-string-type (# (# (# "String" (# "string" (#)))) "String")
+
+yam-runtime-fail (\ (message) (crash (# yam-string-type message)))
+
+yam-runtime-assert (\ (check message) (if check nil (yam-runtime-fail message)))
+
 yam-string-length-trim (\ (string length)
  (cond (= length 0) 0 (= (str-get string (- length 1)) 0)
   (rec string (- length 1))
@@ -3200,7 +3191,7 @@ yam-array-range-list (\ (array start end)
 
 yam-array-range (\ (array start end)
  (also
-  (assert (and-3 (>= start 0) (<= start end) (<= end (size array)))
+  (yam-runtime-assert (and-3 (>= start 0) (<= start end) (<= end (size array)))
    "List range out of bounds")
   (flatten-to-inner (yam-array-range-list array start end))))
 
@@ -3243,7 +3234,7 @@ yam-abi-layouts
   (yam-abi-layout "Never" "enum" 0 (#))
   (yam-abi-layout "Maybe" "enum" 1 (# (# "some" "T") (# "none" "Nothing")))
   (yam-abi-layout "Execution" "enum" 1
-   (# (# "returned" "T") (# "crashed" "String") (# "out_of_fuel" "Nothing")))
+   (# (# "returned" "T") (# "crashed" "Dynamic") (# "out_of_fuel" "Nothing")))
   (yam-abi-layout "Range" "struct" 1 (# (# "start" "T") (# "end" "T")))
   (yam-abi-layout "Iter" "struct" 1 (# (# "next" "fun() Maybe[Next[T]]")))
   (yam-abi-layout "Next" "struct" 1 (# (# "item" "T") (# "rest" "Iter[T]")))
@@ -3694,7 +3685,7 @@ yam-runtime-tag-body (\ (x group) (also (yam-use-fuel) (. 0 x)))
 yam-runtime-kind-name-body (\ (kind group)
  (also (yam-use-fuel)
   (also
-   (assert
+   (yam-runtime-assert
     (yam-array-has?
      (# "int" "float" "byte" "string" "list" "dynamic" "type" "struct" "enum"
       "function" "opaque")
@@ -3739,7 +3730,7 @@ yam-runtime-cut-string-body (\ (value start group)
    (yam-pack-bytes (yam-array-range data start (size data))))))
 
 yam-runtime-require-body
- (\ (test message group) (also (yam-use-fuel) (if test (#) (crash message))))
+ (\ (test message group) (also (yam-use-fuel) (yam-runtime-assert test message)))
 
 yam-runtime-depth-body (\ (n group)
  (also (yam-use-fuel)
@@ -4670,7 +4661,7 @@ yam-runtime-reflect-expression-body (\ (e captures group-values bound group)
      (# (. 0 p)
       (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
      ))
-    true (crash "Unknown expression while reading function code")))))
+    true (yam-runtime-fail "Unknown expression while reading function code")))))
 
 yam-runtime-check-function-body (\ (f outer level path group)
  (also (yam-use-fuel)
@@ -5374,30 +5365,7 @@ yam-type-text-group (# yam-type-text-body yam-type-text-arguments-body)
 
 yam-type-name-text (\ (type) (yam-type-text yam-type-text-group type))
 
-# "Not every recursive generic describes a finite set of concrete types. A
-   field such as Foo[List[T]] inside Foo[T] keeps growing its arguments.
-   Bound structural expansion so reflection and specialization report a
-   diagnostic rather than exhausting the VM on that kind of definition."
-
-yam-type-budget-arguments (\ (arguments index depth pending)
- (if (= index (size arguments)) pending
-  (rec arguments (+ index 1) depth (# (# (. index arguments) depth) pending))))
-
-yam-type-budget-steps (\ (pending count)
- (if (nil? pending) (#)
-  (: entry (.0 pending)
-   (also
-    (assert (and (<= (.1 entry) 64) (< count 4096))
-     "Type arguments expand beyond the compiler limit")
-    (rec
-     (yam-type-budget-arguments (yam-type-arguments (.0 entry)) 0
-      (+ (.1 entry) 1)
-      (.1 pending))
-     (+ count 1))))))
-
-yam-type-budget (\ (type) (yam-type-budget-steps (# (# type 0) nil) 0))
-
-yam-reflection-state (\ (entries keys count) (# entries keys count))
+yam-reflection-state (\ (entries keys) (# entries keys))
 
 yam-reflect-key (\ (group environment type state)
  (yam-apply (.0 group) (# group environment type state)))
@@ -5411,54 +5379,51 @@ yam-reflect-arguments (\ (group environment arguments index state reversed)
  (yam-apply (.2 group) (# group environment arguments index state reversed)))
 
 yam-reflect-key-body (\ (group environment source state)
- (also (assert (< (.2 state) 4096) "Too many reflected type definitions")
-  (: type (yam-resolved-type environment source nil)
-   (: key (also (yam-type-budget type) (yam-type-name-text type))
-    (if (not-nil? (yam-map-entry (.0 state) key)) (# key state)
-     (: reserved
-      (yam-reflection-state (yam-map-put (.0 state) key nil) (# key (.1 state))
-       (+ (.2 state) 1))
-      (: name (yam-type-name type)
-       (: definition
-        (if (str= name "fun") (# "function")
-         (yam-map-get (yam-types environment) name))
-        (: kind (.0 definition)
-         (: result
-          (cond (str= kind "list")
-           (: child
-            (yam-reflect-key group environment (.0 (yam-type-arguments type))
-             reserved)
-            (# (# "list" (.0 child)) (.1 child)))
-           (str= kind "function")
-           (: children
-            (yam-reflect-arguments group environment (yam-type-arguments type)
-             0 reserved nil)
-            (: keys (.0 children)
-             (#
-              (# "function"
-               (# (yam-array-range keys 0 (- (size keys) 1))
-                (. (- (size keys) 1) keys)))
-              (.1 children))))
-           (or (str= kind "struct") (str= kind "enum"))
-           (: substitutions
-            (yam-type-substitutions (.1 definition) (yam-type-arguments type) 0
-             nil)
-            (: fields
-             (yam-reflect-fields group environment (.2 definition)
-              substitutions 0 reserved nil)
-             (# (# kind (.0 fields)) (.1 fields))))
-           true
-           (#
+ (: type (yam-resolved-type environment source nil)
+  (: key (yam-type-name-text type)
+   (if (not-nil? (yam-map-entry (.0 state) key)) (# key state)
+    (: reserved
+     (yam-reflection-state (yam-map-put (.0 state) key nil) (# key (.1 state)))
+     (: name (yam-type-name type)
+      (: definition
+       (if (str= name "fun") (# "function")
+        (yam-map-get (yam-types environment) name))
+       (: kind (.0 definition)
+        (: result
+         (cond (str= kind "list")
+          (: child
+           (yam-reflect-key group environment (.0 (yam-type-arguments type))
+            reserved)
+           (# (# "list" (.0 child)) (.1 child)))
+          (str= kind "function")
+          (: children
+           (yam-reflect-arguments group environment (yam-type-arguments type)
+            0 reserved nil)
+           (: keys (.0 children)
             (#
-             (cond (str= name "Dynamic") "dynamic" (str= name "Type") "type"
-              true kind)
-             (#))
-            reserved))
-          (: completed (.1 result)
-           (# key
-            (yam-reflection-state (yam-map-put (.0 completed) key (.0 result))
-             (.1 completed)
-             (.2 completed))))))))))))))
+             (# "function"
+              (# (yam-array-range keys 0 (- (size keys) 1))
+               (. (- (size keys) 1) keys)))
+             (.1 children))))
+          (or (str= kind "struct") (str= kind "enum"))
+          (: substitutions
+           (yam-type-substitutions (.1 definition) (yam-type-arguments type) 0
+            nil)
+           (: fields
+            (yam-reflect-fields group environment (.2 definition)
+             substitutions 0 reserved nil)
+            (# (# kind (.0 fields)) (.1 fields))))
+          true
+          (#
+           (#
+            (cond (str= name "Dynamic") "dynamic" (str= name "Type") "type"
+             true kind)
+            (#))
+           reserved))
+         (: completed (.1 result)
+          (# key
+           (yam-reflection-state (yam-map-put (.0 completed) key (.0 result))
+            (.1 completed)))))))))))))
 
 yam-reflect-fields-body
  (\ (group environment fields substitutions index state reversed)
@@ -5490,7 +5455,7 @@ yam-reflection-entries (\ (entries keys)
 yam-reflect (\ (environment type)
  (: result
   (yam-reflect-key yam-reflection-group environment type
-   (yam-reflection-state nil nil 0))
+   (yam-reflection-state nil nil))
   (: state (.1 result)
    (# (flatten-to-inner (yam-reflection-entries (.0 state) (.1 state)))
     (.0 result)))))
@@ -5544,12 +5509,12 @@ yam-ordering (\ (flags) (# (cond (and flags 1) "equal" (and flags 2) "greater" t
 yam-int-ordering (\ (left right) (yam-ordering (compare left right)))
 
 yam-int-divide (\ (left right)
- (also (assert (!= right 0) "Integer division by zero")
+ (also (yam-runtime-assert (!= right 0) "Integer division by zero")
   (if (and (= left 9223372036854775808) (= right (- 0 1))) left (/ left right)))
 )
 
 yam-int-modulo (\ (left right)
- (also (assert (!= right 0) "Integer modulo by zero")
+ (also (yam-runtime-assert (!= right 0) "Integer modulo by zero")
   (if (and (= left 9223372036854775808) (= right (- 0 1))) 0 (mod left right))))
 
 yam-int-remainder
@@ -5575,7 +5540,7 @@ yam-float-to-int (\ (value)
  (: high (int->float 9223372036854775807)
   (: low (f- (int->float 0) high)
    (also
-    (assert
+    (yam-runtime-assert
      (if (and (yam-float-flags value low) 3)
       (and (yam-float-flags value high) 4)
       false)
@@ -5584,7 +5549,7 @@ yam-float-to-int (\ (value)
 
 yam-list-get (\ (values index)
  (also
-  (assert (and (>= index 0) (< index (size values))) "List index out of bounds")
+  (yam-runtime-assert (and (>= index 0) (< index (size values))) "List index out of bounds")
   (. index values)))
 
 yam-list-generate-steps (\ (length item-at index)
@@ -5592,14 +5557,14 @@ yam-list-generate-steps (\ (length item-at index)
   (if (= index length) nil
    (# ((. 4 (.0 item-at)) index (.1 item-at)) (rec length item-at (+ index 1))))))
 yam-list-generate (\ (length item-at)
- (also (assert (>= length 0) "List length must be nonnegative")
+ (also (yam-runtime-assert (>= length 0) "List length must be nonnegative")
   (flatten-to-inner (yam-list-generate-steps length item-at 0))))
 
 yam-list-range (\ (values range) (yam-array-range values (.0 range) (.1 range)))
 
 yam-list-set (\ (values index value)
  (also
-  (assert (and (>= index 0) (< index (size values))) "List index out of bounds")
+  (yam-runtime-assert (and (>= index 0) (< index (size values))) "List index out of bounds")
   (yam-array-set values index value)))
 
 yam-iterator-list-steps (\ (iterator)
@@ -5625,7 +5590,7 @@ yam-builtin-type-snapshot
 yam-builtin-dynamic-type (\ (value) (.0 value))
 
 yam-builtin-cast (\ (value type group)
- (also (assert (yam-runtime-equal (. 0 value) type group) "type mismatch")
+ (also (yam-runtime-assert (yam-runtime-equal (. 0 value) type group) "type mismatch")
   (. 1 value)))
 
 yam-builtin-compile (\ (name arguments body group)
@@ -5776,7 +5741,7 @@ yam-builtin-table (#
  (yam-builtin-entry "string_concat" "concat(String, String)" (#)
   (# "String" "String") "String"
   (yam-normalize-primitive yam-string-concat (# "$a0" "$a1") false))
- (yam-builtin-entry "crash" "crash(String)" (#) (# "String") "Never"
+ (yam-builtin-entry "crash" "crash(Dynamic)" (#) (# "Dynamic") "Never"
   (yam-normalize-primitive crash (# "$a0") false))
  (yam-builtin-entry "bitcast_int_to_float" "bitcast_int_to_float(Int)" (#)
   (# "Int") "Float"
@@ -6030,7 +5995,7 @@ yam-reflection-children (\ (environment expression pending)
     (yam-reflection-local-types (yam-map-entries (. 2 p)) (# (. 1 p) pending))
     (str= kind "invoke")
     (# (. 0 p) (yam-reflection-pending (. 1 p) 0 pending))
-    (or (str= kind "call") (str= kind "function-ref"))
+    (str= kind "call")
     (: function (. (. 0 p) (yam-functions environment))
      (: signature
       (yam-specialize
@@ -6039,8 +6004,7 @@ yam-reflection-children (\ (environment expression pending)
          (yam-function-returns function)))
        (. 1 p))
       (# (yam-checked signature "value" (#))
-       (if (str= kind "call") (yam-reflection-pending (. 2 p) 0 pending)
-        pending))))
+       (yam-reflection-pending (. 2 p) 0 pending))))
     (str= kind "switch")
     (# (. 0 p)
      (yam-reflection-case-bodies (. 1 p) 0
@@ -6062,7 +6026,7 @@ yam-context-with-reflections (\ (context expression parameters)
   (yam-reflection-local-types (array-to-list parameters) (# expression nil))
   (: table
    (yam-reflection-body-table (. 0 context) (. 2 context) initial
-    (yam-reflection-state nil nil 0))
+    (yam-reflection-state nil nil))
    (# (. 0 context) (. 1 context) (. 2 context) table))))
 
 yam-lowering-context (\ (environment globals substitutions)
@@ -6079,33 +6043,28 @@ yam-code-slots (\ (state) (.1 state))
 yam-specialized-parameters (\ (parameters substitutions outer index)
  (if (= index (size parameters)) nil
   (#
-   (: concrete
-    (yam-specialize (yam-map-get substitutions (. index parameters)) outer)
-    (also (yam-type-budget concrete) concrete))
+   (yam-specialize (yam-map-get substitutions (. index parameters)) outer)
    (rec parameters substitutions outer (+ index 1)))))
 
 yam-request-function (\ (context index substitutions state)
- (also
-  (assert (< (size (yam-code-requests state)) 8192)
-   "Too many function specializations")
-  (: function (. index (yam-functions (yam-lowering-environment context)))
-   (: parameters (yam-function-parameters function)
-    (: arguments
-     (flatten-to-inner
-      (yam-specialized-parameters parameters substitutions
-       (yam-lowering-substitutions context)
-       0))
-     (: previous (yam-map-entry (yam-code-slots state) index)
-      (: entries (if (nil? previous) nil (.1 previous))
-       (: found (yam-bucket-entry entries arguments)
-        (if (not-nil? found) (# (.1 found) state)
-         (: slot (size (yam-code-requests state))
-          (# slot
-           (yam-code-state
-            (yam-array-append (yam-code-requests state)
-             (# index (yam-type-substitutions parameters arguments 0 nil)))
-            (yam-map-put (yam-code-slots state) index
-             (# (# arguments slot) entries))))))))))))))
+ (: function (. index (yam-functions (yam-lowering-environment context)))
+  (: parameters (yam-function-parameters function)
+   (: arguments
+    (flatten-to-inner
+     (yam-specialized-parameters parameters substitutions
+      (yam-lowering-substitutions context)
+      0))
+    (: previous (yam-map-entry (yam-code-slots state) index)
+     (: entries (if (nil? previous) nil (.1 previous))
+      (: found (yam-bucket-entry entries arguments)
+       (if (not-nil? found) (# (.1 found) state)
+        (: slot (size (yam-code-requests state))
+         (# slot
+          (yam-code-state
+           (yam-array-append (yam-code-requests state)
+            (# index (yam-type-substitutions parameters arguments 0 nil)))
+           (yam-map-put (yam-code-slots state) index
+            (# (# arguments slot) entries)))))))))))))
 
 yam-code-function (\ (names body) (# names (%use-fuel (%word 1) body)))
 
@@ -6176,13 +6135,6 @@ yam-lower-body (\ (group context expression state)
     (# (%object (yam-map-get (yam-lowering-globals context) payload)) state)
     (str= kind "name")
     (# (%name payload) state)
-    (str= kind "function-ref")
-    (: request (yam-request-function context (. 0 payload) (. 1 payload) state)
-     (#
-      (%new-inner
-       (# (%load (%name "$functions") (%word (. 0 request)))
-        (%name "$functions")))
-      (. 1 request)))
     (str= kind "struct")
     (: fields (yam-lower-many group context payload 0 state nil)
      (# (%new-inner (.0 fields)) (.1 fields)))
@@ -6328,9 +6280,6 @@ yam-describe-body (\ (group context expression state)
      (# "value"
       (# (yam-describe-type context type)
        (yam-map-get (yam-lowering-globals context) p)))
-     (str= kind "function-ref")
-     (: request (yam-request-function context (. 0 p) (. 1 p) state)
-      (# "$function" (# (. 0 request) (yam-describe-type context type))))
      (str= kind "name")
      (# "name" (# p (yam-describe-type context type)))
      (str= kind "struct")
@@ -6562,7 +6511,9 @@ yam-execute-expression (\ (environment globals expression)
    (: execution (yam-execute-entry entry (.1 program))
     (cond (yam-equal? (.0 execution) "returned") (.1 execution)
      (yam-equal? (.0 execution) "crashed")
-     (crash (.1 execution))
+     (: payload (.1 execution)
+      (if (str= (. 1 (. 0 payload)) "String") (crash (. 1 payload))
+       (crash (# "Global initializer crashed with" (. 1 (. 0 payload)) (. 1 payload)))))
      true (crash "Global initializer ran out of fuel"))))))
 
 # "Checking the boundary with the notebook and host
