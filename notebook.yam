@@ -1561,6 +1561,22 @@ chapter Orchard
           dynamic_type(value: Dynamic) Type = ...
         eval
           42.to_dynamic().dynamic_type().name()
+        text
+          Inspect the value with kind. Fields, enum payloads, and list items
+          keep their own runtime types. Use the dynamic case to inspect the
+          inner value of a nested Dynamic separately.
+        code
+          DynamicFunction = ...
+          DynamicField = struct(name: String, value: Dynamic)
+          DynamicEnum = struct(variant: String, value: Dynamic)
+          DynamicKind = enum(
+            int: Int, float: Float, byte: Byte, string: String,
+            dynamic: Dynamic, type: Type, struct: List[DynamicField],
+            enum: DynamicEnum, list: List[Dynamic], function: DynamicFunction)
+        code
+          kind(value: Dynamic) DynamicKind = ...
+        eval
+          42.to_dynamic().kind() %(int(value) format(value) default "Expected an integer")
       chapter Expressions
         text
           Literals contain checked Dynamic values. A name includes its expected
@@ -1591,6 +1607,7 @@ chapter Orchard
             type_equals,
             type_name,
             dynamic_type,
+            dynamic_kind,
             type_snapshot,
             run,
             garbage_collect,
@@ -1704,15 +1721,14 @@ chapter Orchard
           Calling code substitutes captured values and resolves references to
           top-level functions lazily, so recursive functions remain finite heap
           objects. Inspecting a callee's code can repeat this process
-          indefinitely. These methods also accept Dynamic values, checking that
-          they contain a function before inspecting them; no static signature is
-          required.
+          indefinitely. Use the function case of Dynamic.kind() to obtain the
+          DynamicFunction these methods inspect.
         code
-          code[T](function: T) Expr = ...
+          code(function: DynamicFunction) Expr = ...
         code
-          name[T](function: T) String = ...
+          name(function: DynamicFunction) String = ...
         code
-          arguments[T](function: T) List[FieldType] = ...
+          arguments(function: DynamicFunction) List[FieldType] = ...
   chapter User interface
     text
       Orchard supports two-dimensional graphics. The coordinate system starts at
@@ -3671,8 +3687,6 @@ chapter Orchard
         compiler_match_overload(checker: CompilerChecker, function: CompilerFunction,
           values: List[CompilerChecked], explicit: Maybe[List[SourceType]]) Maybe[CompilerOverload] =
           signature = function.signature
-          if signature.parameters.length() == 1 and do(signature.name == "name" or signature.name == "code" or signature.name == "arguments")
-            and values.iter().any(\ value: CompilerChecked -> value.type.name != "fun" and value.type.name != "Dynamic") none[CompilerOverload]()
           if signature.arguments.length() != values.length() none[CompilerOverload]()
           if explicit.map(\ types: List[SourceType] -> types.length() != signature.parameters.length()) or false
             none[CompilerOverload]()
@@ -3984,7 +3998,7 @@ chapter Orchard
           _ = compiler_validate_parameters(environment, declaration.parameters)
           declaration.kind %(
             primitive
-              allowed = list("Int", "Float", "Byte", "String", "List", "Dynamic", "Type")
+              allowed = list("Int", "Float", "Byte", "String", "List", "Dynamic", "DynamicFunction", "Type")
               _ = assert(source_has(allowed, declaration.name), CompilerError.unknown_builtin_type(declaration.name))
               assert(declaration.parameters.length() == do(if declaration.name == "List" 1 0),
                 CompilerError.wrong_builtin_arity)
@@ -4050,6 +4064,7 @@ chapter Orchard
           if key == "==(Type, Type)" "Bool"
           if key == "name(Type)" "String"
           if key == "dynamic_type(Dynamic)" "Type"
+          if key == "kind(Dynamic)" "DynamicKind"
           if key == "type_snapshot(List[TypeDefinition], String)" "Type"
           if key == "run(Dynamic, List[Dynamic], Int)" "Execution[Dynamic]"
           if key == "garbage_collect[T](fun() T)" "T"
@@ -4092,9 +4107,9 @@ chapter Orchard
           if key == "to_dynamic[T](T)" "Dynamic"
           if key == "to_static[T](Dynamic)" "T"
           if key == "compile(String, List[FieldType], Expr)" "Dynamic"
-          if key == "code[T](T)" "Expr"
-          if key == "name[T](T)" "String"
-          if key == "arguments[T](T)" "List[FieldType]"
+          if key == "code(DynamicFunction)" "Expr"
+          if key == "name(DynamicFunction)" "String"
+          if key == "arguments(DynamicFunction)" "List[FieldType]"
           fail(CompilerError.unknown_builtin(key))
       code
         compiler_validate_builtin(signature: SourceSignature) Nothing =
@@ -4112,6 +4127,7 @@ chapter Orchard
           if key == "==(Type, Type)" Op.type_equals
           if key == "name(Type)" Op.type_name
           if key == "dynamic_type(Dynamic)" Op.dynamic_type
+          if key == "kind(Dynamic)" Op.dynamic_kind
           if key == "type_snapshot(List[TypeDefinition], String)" Op.type_snapshot
           if key == "run(Dynamic, List[Dynamic], Int)" Op.run
           if key == "garbage_collect[T](fun() T)" Op.garbage_collect
@@ -4151,9 +4167,9 @@ chapter Orchard
           if key == "set[T](List[T], Int, T)" Op.list_set
           if key == "to_dynamic[T](T)" Op.to_dynamic
           if key == "compile(String, List[FieldType], Expr)" Op.compile
-          if key == "code[T](T)" Op.function_code
-          if key == "name[T](T)" Op.function_name
-          if key == "arguments[T](T)" Op.function_arguments
+          if key == "code(DynamicFunction)" Op.function_code
+          if key == "name(DynamicFunction)" Op.function_name
+          if key == "arguments(DynamicFunction)" Op.function_arguments
           fail(CompilerError.internal("No operation for builtin " + key + "."))
       code
         compiler_builtin_expression(signature: SourceSignature, parameters: List[Type], values: List[Expr]) Expr =
@@ -4498,6 +4514,10 @@ chapter Orchard
           if name == "List" some(type[List[CompilerAbiParameter]]())
           if name == "Type" some(type[Type]())
           if name == "Dynamic" some(type[Dynamic]())
+          if name == "DynamicFunction" some(type[DynamicFunction]())
+          if name == "DynamicField" some(type[DynamicField]())
+          if name == "DynamicEnum" some(type[DynamicEnum]())
+          if name == "DynamicKind" some(type[DynamicKind]())
           if name == "Nothing" some(type[Nothing]())
           if name == "Never" some(type[Never]())
           if name == "Maybe" some(type[Maybe[CompilerAbiParameter]]())

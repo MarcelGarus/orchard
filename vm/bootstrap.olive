@@ -2750,19 +2750,7 @@ yam-check-overloads-body
             0)
            (# false nil))
           (: matches
-           (if (.0 match)
-            (if
-             (and (= (size parameters) 1)
-              (or-3 (str= (yam-function-name function) "name")
-               (str= (yam-function-name function) "code")
-               (str= (yam-function-name function) "arguments")))
-             (and (= (size arguments) 1)
-              (or
-               (str= (yam-type-name (yam-checked-type (. 0 arguments))) "fun")
-               (str= (yam-type-name (yam-checked-type (. 0 arguments)))
-                "Dynamic")))
-             (yam-parameters-complete? parameters (.1 match) 0))
-            false)
+           (if (.0 match) (yam-parameters-complete? parameters (.1 match) 0) false)
            (also
             (assert (not (and matches (not-nil? selected)))
              "Ambiguous function call")
@@ -2983,7 +2971,7 @@ yam-array-set (\ (array index value)
 yam-primitive-kind (\ (name)
  (cond (str= name "Int") "int" (str= name "Float") "float" (str= name "Byte")
   "byte" (str= name "String") "string" (str= name "List") "list"
-  (or (str= name "Type") (str= name "Dynamic"))
+  (or-3 (str= name "Type") (str= name "Dynamic") (str= name "DynamicFunction"))
   "opaque" true (crash (# "Unknown builtin type" name))))
 
 yam-register-types (\ (environment definitions)
@@ -3230,6 +3218,16 @@ yam-abi-layouts
   (yam-abi-layout "List" "list" 1 (#))
   (yam-abi-layout "Type" "opaque" 0 (#))
   (yam-abi-layout "Dynamic" "opaque" 0 (#))
+  (yam-abi-layout "DynamicFunction" "opaque" 0 (#))
+  (yam-abi-layout "DynamicField" "struct" 0
+   (# (# "name" "String") (# "value" "Dynamic")))
+  (yam-abi-layout "DynamicEnum" "struct" 0
+   (# (# "variant" "String") (# "value" "Dynamic")))
+  (yam-abi-layout "DynamicKind" "enum" 0
+   (# (# "int" "Int") (# "float" "Float") (# "byte" "Byte") (# "string" "String")
+    (# "dynamic" "Dynamic") (# "type" "Type")
+    (# "struct" "List[DynamicField]") (# "enum" "DynamicEnum")
+    (# "list" "List[Dynamic]") (# "function" "DynamicFunction")))
   (yam-abi-layout "Nothing" "struct" 0 (#))
   (yam-abi-layout "Never" "enum" 0 (#))
   (yam-abi-layout "Maybe" "enum" 1 (# (# "some" "T") (# "none" "Nothing")))
@@ -4330,14 +4328,6 @@ yam-runtime-check-functions-body (\ (p env level path group)
    Incorrect arity is rejected before type inference can inspect the
    operands."
 
-yam-function-unbox (\ (value group)
- (also (yam-use-fuel)
-  (also
-   (yam-runtime-require
-    (str= (. 0 (yam-runtime-definition (. 0 value) group)) "function")
-    "Expected a function" group)
-   (. 1 value))))
-
 yam-runtime-check-operands (\ (values env level path index checked group)
  (also (yam-use-fuel)
   (if (= index (size values)) checked
@@ -4374,17 +4364,11 @@ yam-runtime-type-field (\ (type name group)
      (: _ (yam-runtime-require (>= index 0) "Missing type field" group)
       (yam-runtime-child type (. 1 (. index (. 1 definition))) group)))))))
 
-yam-primitive-function-reflection? (\ (op)
- (or-3 (str= op "function_code") (str= op "function_name")
-  (str= op "function_arguments")))
-
 yam-runtime-primitive-parameter (\ (op checked group)
  (also (yam-use-fuel)
   (: first (. 0 (. 0 checked))
    (cond
-    (or-3 (str= op "equals") (str= op "to_dynamic")
-     (yam-primitive-function-reflection? op))
-    first
+    (or (str= op "equals") (str= op "to_dynamic")) first
     (or (str= op "garbage_collect") (str= op "try"))
     (yam-runtime-type-result first group)
     (str= op "iterator_to_list")
@@ -4460,35 +4444,22 @@ yam-runtime-check-op (\ (payload env level path group)
          (: types
           (if (= (size (. 4 primitive)) 0) (#)
            (# (yam-runtime-primitive-parameter op checked group)))
-          (: unbox
-           (if (yam-primitive-function-reflection? op)
-            (: kind (. 0 (yam-runtime-definition (. 0 types) group))
-             (also
-              (yam-runtime-require (or (str= kind "function") (str= kind "dynamic"))
-               "Expected a function" group)
-              (str= kind "dynamic")))
-            false)
-           (: signature (yam-runtime-primitive-signature primitive types group)
-            (: definition (yam-runtime-definition signature group)
-             (: _ (yam-runtime-verify-operands checked signature
-                   (. 0 (. 1 definition)) 0 group)
-              (: codes (yam-runtime-operand-codes checked 0 (#))
-               (: values
-                (if unbox
-                 (# (# "call" (yam-runtime-obj yam-function-unbox group)
-                     (# (. 0 codes) (yam-runtime-obj group group))))
-                 codes)
-                (: code
-                 (if (str= op "to_dynamic")
-                  (yam-runtime-new (# (yam-runtime-obj (. 0 types) group) (. 0 values))
-                   group)
-                  (# "call" (yam-runtime-obj (. 2 primitive) group)
-                   (yam-array-append values (yam-runtime-obj group group))))
-                 (yam-runtime-checked
-                  (if (yam-runtime-operands-bottom checked 0 group)
-                   (yam-runtime-never group)
-                   (yam-runtime-child signature (. 1 (. 1 definition)) group))
-                  code group))))))))))))))))))
+          (: signature (yam-runtime-primitive-signature primitive types group)
+           (: definition (yam-runtime-definition signature group)
+            (: _ (yam-runtime-verify-operands checked signature
+                  (. 0 (. 1 definition)) 0 group)
+             (: codes (yam-runtime-operand-codes checked 0 (#))
+              (: code
+               (if (str= op "to_dynamic")
+                (yam-runtime-new (# (yam-runtime-obj (. 0 types) group) (. 0 codes))
+                 group)
+                (# "call" (yam-runtime-obj (. 2 primitive) group)
+                 (yam-array-append codes (yam-runtime-obj group group))))
+               (yam-runtime-checked
+                (if (yam-runtime-operands-bottom checked 0 group)
+                 (yam-runtime-never group)
+                 (yam-runtime-child signature (. 1 (. 1 definition)) group))
+                code group))))))))))))))))
 
 # "These expressions carry an explicit Type and have their own checking rules."
 
@@ -5589,6 +5560,48 @@ yam-builtin-type-snapshot
 
 yam-builtin-dynamic-type (\ (value) (.0 value))
 
+# "Inspect one layer of a Dynamic. Children share the original type table
+   and each carries the key of its own recorded type."
+
+yam-dynamic-fields (\ (type fields values index group)
+ (also (yam-use-fuel)
+  (if (= index (size fields)) nil
+   (: field (. index fields)
+    (# (# (. 0 field) (# (yam-runtime-child type (. 1 field) group) (. index values)))
+     (rec type fields values (+ index 1) group))))))
+
+yam-dynamic-items (\ (element values index)
+ (also (yam-use-fuel)
+  (if (= index (size values)) nil
+   (# (# element (. index values)) (rec element values (+ index 1))))))
+
+yam-builtin-dynamic-kind (\ (value group)
+ (also (yam-use-fuel)
+  (: type (. 0 value)
+   (: raw (. 1 value)
+    (: descriptor (yam-runtime-definition type group)
+     (: kind (. 0 descriptor)
+      (cond (str= kind "int") (# "int" raw)
+       (str= kind "float") (# "float" raw)
+       (str= kind "byte") (# "byte" raw)
+       (str= kind "string") (# "string" raw)
+       (str= kind "dynamic") (# "dynamic" raw)
+       (str= kind "type") (# "type" raw)
+       (str= kind "struct")
+       (# "struct" (flatten-to-inner (yam-dynamic-fields type (. 1 descriptor) raw 0 group)))
+       (str= kind "enum")
+       (: variant (. 0 raw)
+        (# "enum" (# variant (# (yam-runtime-type-field type variant group) (. 1 raw)))))
+       (str= kind "list")
+       (: element (yam-runtime-child type (. 1 descriptor) group)
+        (# "list" (flatten-to-inner (yam-dynamic-items element raw 0))))
+       (str= kind "function") (# "function" raw)
+       true
+       (: name (yam-runtime-logical (. 1 type) group)
+        (if (and (str= kind "opaque") (str= name "DynamicFunction"))
+         (# "function" raw)
+         (yam-runtime-fail (yam-string-concat "Dynamic.kind cannot inspect " name)))))))))))
+
 yam-builtin-cast (\ (value type group)
  (also (yam-runtime-assert (yam-runtime-equal (. 0 value) type group) "type mismatch")
   (. 1 value)))
@@ -5697,7 +5710,7 @@ yam-builtin-argument-types (\ (arguments index)
 
 yam-builtin-entry (\ (op signature parameters arguments returns helper)
  (# op (yam-primitive-type returns) helper
-  (if (or (nil? helper) (yam-primitive-function-reflection? op)) nil
+  (if (nil? helper) nil
    (# (.0 helper) (%use-fuel (%word 1) (.1 helper))))
   parameters (flatten-to-inner (yam-builtin-argument-types arguments 0))
   signature))
@@ -5717,6 +5730,9 @@ yam-builtin-table (#
  (yam-builtin-entry "dynamic_type" "dynamic_type(Dynamic)" (#)
   (# "Dynamic") "Type"
   (yam-normalize-primitive yam-builtin-dynamic-type (# "$a0") false))
+ (yam-builtin-entry "dynamic_kind" "kind(Dynamic)" (#)
+  (# "Dynamic") "DynamicKind"
+  (yam-normalize-primitive yam-builtin-dynamic-kind (# "$a0") true))
  (yam-builtin-entry "type_snapshot" "type_snapshot(List[TypeDefinition], String)" (#)
   (# "List[TypeDefinition]" "String") "Type"
   (yam-normalize-primitive yam-builtin-type-snapshot (# "$a0" "$a1") true))
@@ -5818,12 +5834,12 @@ yam-builtin-table (#
  (yam-builtin-entry "compile" "compile(String, List[FieldType], Expr)" (#)
   (# "String" "List[FieldType]" "Expr") "Dynamic"
   (yam-normalize-primitive yam-builtin-compile (# "$a0" "$a1" "$a2") true))
- (yam-builtin-entry "function_code" "code[T](T)" (# "T") (# "T") "Expr"
+ (yam-builtin-entry "function_code" "code(DynamicFunction)" (#) (# "DynamicFunction") "Expr"
   (yam-normalize-primitive yam-function-code (# "$a0") true))
- (yam-builtin-entry "function_name" "name[T](T)" (# "T") (# "T") "String"
+ (yam-builtin-entry "function_name" "name(DynamicFunction)" (#) (# "DynamicFunction") "String"
   (yam-normalize-primitive yam-function-name-value (# "$a0") true))
- (yam-builtin-entry "function_arguments" "arguments[T](T)" (# "T")
-  (# "T") "List[FieldType]"
+ (yam-builtin-entry "function_arguments" "arguments(DynamicFunction)" (#)
+  (# "DynamicFunction") "List[FieldType]"
   (yam-normalize-primitive yam-function-arguments-value (# "$a0") true)))
 
 # "Check the notebook's Op declaration and use it as the runtime type
@@ -5930,21 +5946,7 @@ yam-builtin-body (\ (environment function substitutions)
        (%object (yam-runtime environment))))
      true
      (%call (%object (. 2 description))
-      (yam-array-append
-       (if
-        (and
-         (yam-primitive-function-reflection? op)
-         (if (nil? (yam-function-parameters function)) false
-          (str=
-           (yam-type-name
-            (yam-map-get substitutions (. 0 (yam-function-parameters function)))
-           )
-           "Dynamic")))
-        (#
-         (%call (%object yam-function-unbox)
-          (# (. 0 arguments) (%object (yam-runtime environment)))))
-        arguments)
-       (%object (yam-runtime environment)))))))))
+      (yam-array-append arguments (%object (yam-runtime environment)))))))))
 
 # "Lowering checked expressions
 
