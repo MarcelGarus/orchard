@@ -7,7 +7,8 @@ const Obj = Heap.Obj;
 const Allocator = std.mem.Allocator;
 
 pub const Chapter = struct { title: []const u8, children: []const Cell };
-pub const Cell = union(enum) { text: []const u8, code: []const u8, chapter: Chapter, eval: []const u8 };
+pub const Cell = union(enum) { text: []const u8, code: []const u8, chapter: Chapter, eval: []const u8, tool: ToolCell };
+pub const ToolCell = struct { tool: []const u8, input: []const u8 };
 pub const Notebook = struct { root: Chapter };
 const max_depth = 512;
 const Error = Allocator.Error || error{ InvalidNotebook, InvalidTitle, InvalidNotebookObject, NotebookTooDeep };
@@ -91,33 +92,62 @@ const Parser = struct {
             if (std.mem.eql(u8, child_header, "chapter") or std.mem.startsWith(u8, child_header, "chapter ")) {
                 try children.append(self.allocator, .{ .chapter = try self.chapter(depth + 1) });
             } else {
-                const is_text = std.mem.eql(u8, std.mem.trimEnd(u8, child_header, " \t"), "text");
-                const is_eval = std.mem.eql(u8, std.mem.trimEnd(u8, child_header, " \t"), "eval");
-                if (!is_text and !is_eval and !std.mem.eql(u8, std.mem.trimEnd(u8, child_header, " \t"), "code")) return error.InvalidNotebook;
+                const kind = std.meta.stringToEnum(std.meta.Tag(Cell), std.mem.trimEnd(u8, child_header, " \t")) orelse return error.InvalidNotebook;
+                if (kind == .chapter) return error.InvalidNotebook;
                 self.at += 1;
-                const start = self.at;
-                var indentation: usize = std.math.maxInt(usize);
-                while (self.at < self.lines.len) : (self.at += 1) {
-                    const body_line = self.lines[self.at];
-                    if (!body_line.blank()) {
-                        if (body_line.indentation <= child_indent) break;
-                        indentation = @min(indentation, body_line.indentation);
-                    }
-                }
-                var body: std.ArrayList(u8) = .empty;
-                for (self.lines[start..self.at]) |body_line| {
-                    try body.appendSlice(self.allocator, body_line.text[@min(indentation, body_line.indentation)..]);
-                    if (body_line.newline) try body.append(self.allocator, '\n');
-                }
-                if (body.items.len > 0 and body.items[body.items.len - 1] == '\n') body.items.len -= 1;
-                if (is_text) for (body.items) |*byte| {
-                    if (byte.* == '\n') byte.* = ' ';
-                };
-                try children.append(self.allocator, if (is_text) .{ .text = body.items } else if (is_eval) .{ .eval = body.items } else .{ .code = body.items });
+                try children.append(self.allocator, switch (kind) {
+                    inline .text, .code, .eval => |tag| @unionInit(Cell, @tagName(tag), try self.body(child_indent, tag == .text)),
+                    .tool => .{ .tool = try self.toolCell(child_indent) },
+                    .chapter => unreachable,
+                });
             }
             self.skipBlank();
         }
         return .{ .title = title, .children = children.items };
+    }
+
+    fn body(self: *Parser, header_indent: usize, flatten: bool) Error![]const u8 {
+        const start = self.at;
+        var indentation: usize = std.math.maxInt(usize);
+        while (self.at < self.lines.len) : (self.at += 1) {
+            const line = self.lines[self.at];
+            if (!line.blank()) {
+                if (line.indentation <= header_indent) break;
+                indentation = @min(indentation, line.indentation);
+            }
+        }
+        var contents: std.ArrayList(u8) = .empty;
+        for (self.lines[start..self.at]) |line| {
+            try contents.appendSlice(self.allocator, line.text[@min(indentation, line.indentation)..]);
+            if (line.newline) try contents.append(self.allocator, '\n');
+        }
+        if (contents.items.len > 0 and contents.items[contents.items.len - 1] == '\n') contents.items.len -= 1;
+        if (flatten) for (contents.items) |*byte| {
+            if (byte.* == '\n') byte.* = ' ';
+        };
+        return contents.items;
+    }
+
+    fn toolCell(self: *Parser, header_indent: usize) Error!ToolCell {
+        const start = self.at;
+        self.skipBlank();
+        if (self.at < self.lines.len) {
+            const line = self.lines[self.at];
+            const field_indent = line.indentation;
+            const field = std.mem.trimEnd(u8, line.text[field_indent..], " \t");
+            if (field_indent > header_indent and (std.mem.eql(u8, field, "tool") or std.mem.eql(u8, field, "using"))) {
+                self.at += 1;
+                const expression = try self.body(field_indent, false);
+                if (self.at >= self.lines.len) return error.InvalidNotebook;
+                const input = self.lines[self.at];
+                if (input.indentation != field_indent or !std.mem.eql(u8, std.mem.trimEnd(u8, input.text[field_indent..], " \t"), "input"))
+                    return error.InvalidNotebook;
+                self.at += 1;
+                return .{ .tool = expression, .input = try self.body(field_indent, false) };
+            }
+        }
+        self.at = start;
+        return .{ .tool = try self.body(header_indent, false), .input = "" };
     }
 };
 
@@ -184,25 +214,33 @@ fn serializeChapter(out: *std.ArrayList(u8), allocator: Allocator, chapter: Chap
     try out.append(allocator, '\n');
     for (chapter.children) |cell| switch (cell) {
         .chapter => |child| try serializeChapter(out, allocator, child, depth + 1),
-        .text, .code, .eval => |content| {
-            if (std.mem.indexOfScalar(u8, content, 0) != null) return error.InvalidNotebook;
+        .tool => |tool| {
             try indent(out, allocator, depth + 1);
-            try out.appendSlice(allocator, if (cell == .text) "text\n" else if (cell == .eval) "eval\n" else "code\n");
-            if (content.len != 0) {
-                var lines = std.mem.splitScalar(u8, content, '\n');
-                while (lines.next()) |line| {
-                    if (cell == .text) {
-                        try writeTextLine(out, allocator, line, depth + 2);
-                    } else {
-                        if (line.len != 0) try indent(out, allocator, depth + 2);
-                        try out.appendSlice(allocator, line);
-                        try out.append(allocator, '\n');
-                    }
-                }
-            }
+            try out.appendSlice(allocator, "tool\n");
+            try serializeBody(out, allocator, depth + 2, "tool", tool.tool);
+            try serializeBody(out, allocator, depth + 2, "input", tool.input);
         },
+        .text, .code, .eval => |content| try serializeBody(out, allocator, depth + 1, @tagName(cell), content),
     };
 }
+fn serializeBody(out: *std.ArrayList(u8), allocator: Allocator, depth: usize, tag: []const u8, content: []const u8) Error!void {
+    if (std.mem.indexOfScalar(u8, content, 0) != null) return error.InvalidNotebook;
+    try indent(out, allocator, depth);
+    try out.appendSlice(allocator, tag);
+    try out.append(allocator, '\n');
+    if (content.len == 0) return;
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.eql(u8, tag, "text")) {
+            try writeTextLine(out, allocator, line, depth + 1);
+        } else {
+            if (line.len != 0) try indent(out, allocator, depth + 1);
+            try out.appendSlice(allocator, line);
+            try out.append(allocator, '\n');
+        }
+    }
+}
+
 pub fn serialize(allocator: Allocator, notebook: Notebook) Error![]u8 {
     var output: std.ArrayList(u8) = .empty;
     errdefer output.deinit(allocator);
@@ -223,6 +261,7 @@ fn encodeChapter(allocator: Allocator, heap: *Heap, chapter: Chapter, depth: usi
     for (chapter.children) |cell| {
         const payload = switch (cell) {
             .text, .code, .eval => |content| try heap.new_symbol(content),
+            .tool => |tool| try heap.new_inner(&.{ try heap.new_symbol(tool.tool), try heap.new_symbol(tool.input) }),
             .chapter => |child| try encodeChapter(allocator, heap, child, depth + 1),
         };
         try children.append(allocator, try heap.new_inner(&.{ try heap.new_symbol(@tagName(cell)), payload }));
@@ -257,6 +296,11 @@ fn decodeChapter(allocator: Allocator, obj: Obj, depth: usize) Error!Chapter {
             .code => .{ .code = try string(allocator, value.child(1)) },
             .chapter => .{ .chapter = try decodeChapter(allocator, value.child(1), depth + 1) },
             .eval => .{ .eval = try string(allocator, value.child(1)) },
+            .tool => blk: {
+                const tool = value.child(1);
+                try inner(tool, 2);
+                break :blk .{ .tool = .{ .tool = try string(allocator, tool.child(0)), .input = try string(allocator, tool.child(1)) } };
+            },
         };
     }
     return .{ .title = title, .children = children };

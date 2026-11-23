@@ -1201,6 +1201,11 @@ chapter Orchard
         sum(list: List[Int]) Int = list.iter().sum()
       code
         to_list[T](iter: Iter[T]) List[T] = ...
+      code
+        join(iter: Iter[String], in_between: String) String =
+          if iter.is_empty()
+            ""
+            iter.reduce(\ a: String, b: String -> a + in_between + b).unwrap()
     chapter Characters
       text
         A Char is one character of text. For now it contains a Unicode scalar
@@ -1352,95 +1357,6 @@ chapter Orchard
       code
         hash[A](list: List[A], hash_item: fun(A) Hash) Hash =
           combine(list.length().hash(), list.iter().hash(hash_item))
-    chapter Formatting
-      chapter FloatFormatting
-        text
-          Well, turns out, writing floats is pretty complicated. This is a
-          relatively easy algorithm from
-          https://blog.benoitblanchon.fr/lightweight-float-to-string Ordinary
-          values use decimal notation, magnitudes at least 10^7 or at most 10^-5
-          use an exponent. It rounds to nine fractional digits after
-          normalization and removes trailing zeros. It is a display format, not
-          a shortest round-trip representation. Special values print as nan,
-          inf, and -inf. both signs of zero print as 0.
-        code
-          float_format_1e8 = 100000000.0
-          float_format_1e16 = float_format_1e8 * float_format_1e8
-          float_format_1e32 = float_format_1e16 * float_format_1e16
-          float_format_1e64 = float_format_1e32 * float_format_1e32
-          float_format_1e128 = float_format_1e64 * float_format_1e64
-          float_format_1e256 = float_format_1e128 * float_format_1e128
-          float_format_scales = list(
-            tuple(256, float_format_1e256), tuple(128, float_format_1e128),
-            tuple(64, float_format_1e64), tuple(32, float_format_1e32),
-            tuple(16, float_format_1e16), tuple(8, float_format_1e8),
-            tuple(4, 10000.0), tuple(2, 100.0), tuple(1, 10.0))
-        code
-          normalize(value: Float) Tuple2[Int, Float] =
-            if value >= 10000000.0
-              float_format_scales.iter().fold(tuple(0, value),
-                \ state: Tuple2[Int, Float], scale: Tuple2[Int, Float] ->
-                  if state.b >= scale.b
-                    tuple(state.a + scale.a, state.b / scale.b)
-                    state)
-              if value > 0.0 and value <= 0.00001
-                float_format_scales.iter().fold(tuple(0, value),
-                  \ state: Tuple2[Int, Float], scale: Tuple2[Int, Float] ->
-                    if state.b < do(10.0 / scale.b)
-                      tuple(state.a - scale.a, state.b * scale.b) state)
-                tuple(0, value)
-        text
-          Rounding can carry from the fractional part into the integer part, or
-          into the exponent when the normalized mantissa reaches ten.
-        code
-          split_into_integer_decimal_and_exponent(
-            value: Float) Tuple3[Int, Int, Int] =
-            normalized = value.normalize()
-            integral = normalized.b.to_int()
-            scaled = do(normalized.b - integral.to_float()) * 1000000000.0
-            decimal = scaled.to_int()
-            rounded = decimal + if do(scaled - decimal.to_float()) >= 0.5 1 0
-            carry = rounded >= 1000000000
-            whole = integral + if carry 1 0
-            fraction = if carry 0 rounded
-            if normalized.a != 0 and whole >= 10
-              tuple(1, 0, normalized.a + 1)
-              tuple(whole, fraction, normalized.a)
-          format_float_decimals(value: Int, place: Int) String =
-            if value == 0 "" do(
-              digit = value / place
-              rest = mod(value, place)
-              digit.format() + format_float_decimals(rest, place / 10))
-          format_float_finite(value: Float) String =
-            parts = value.split_into_integer_decimal_and_exponent()
-            decimals =
-              if parts.b == 0 "" "." + format_float_decimals(parts.b, 100000000)
-            exponent = if parts.c == 0 "" "e" + parts.c.format()
-            parts.a.format() + decimals + exponent
-          format(value: Float) String =
-            if value.is_nan() "nan"
-            if value.is_negative_infinity() "-inf"
-            if value.is_infinity() "inf"
-            if value < 0.0 "-" + format_float_finite(0.0 - value)
-              format_float_finite(value)
-      code
-        format(bool: Bool) String = if bool "true" "false"
-        format(o: Ordering) String =
-          o %(less "less" equal "equal" greater "greater")
-      code
-        format[A](maybe: Maybe[A], payload_format: fun(A) String) String =
-          maybe %(
-            none "none"
-            some(value) "some(" + payload_format(value) + ")")
-      code
-        format[O, E](
-          result: Result[O, E],
-          ok_format: fun(O) String,
-          error_format: fun(E) String
-          ) String =
-          result %(
-            ok(value) "ok(" + ok_format(value) + ")"
-            error(value) "error(" + error_format(value) + ")")
     chapter Runtime types and functions
       text
         Using reflection, you can write code that looks at arbitrary values or
@@ -1482,9 +1398,9 @@ chapter Orchard
         code
           ==(left: Type, right: Type) Bool = ...
         eval
-          format(2.type() == 3.type())
+          2.type() == 3.type()
         eval
-          format(31.type() == "hello".type())
+          31.type() == "hello".type()
         text
           Every type has a name.
         code
@@ -1729,6 +1645,156 @@ chapter Orchard
           name(function: DynamicFunction) String = ...
         code
           arguments(function: DynamicFunction) List[FieldType] = ...
+    chapter Formatting
+      chapter FloatFormatting
+        text
+          Well, turns out, writing floats is pretty complicated. This is a
+          relatively easy algorithm from
+          https://blog.benoitblanchon.fr/lightweight-float-to-string Ordinary
+          values use decimal notation, magnitudes at least 10^7 or at most 10^-5
+          use an exponent. It rounds to nine fractional digits after
+          normalization and removes trailing zeros. It is a display format, not
+          a shortest round-trip representation. Special values print as nan,
+          inf, and -inf. both signs of zero print as 0.
+        code
+          float_format_1e8 = 100000000.0
+          float_format_1e16 = float_format_1e8 * float_format_1e8
+          float_format_1e32 = float_format_1e16 * float_format_1e16
+          float_format_1e64 = float_format_1e32 * float_format_1e32
+          float_format_1e128 = float_format_1e64 * float_format_1e64
+          float_format_1e256 = float_format_1e128 * float_format_1e128
+          float_format_scales = list(
+            tuple(256, float_format_1e256), tuple(128, float_format_1e128),
+            tuple(64, float_format_1e64), tuple(32, float_format_1e32),
+            tuple(16, float_format_1e16), tuple(8, float_format_1e8),
+            tuple(4, 10000.0), tuple(2, 100.0), tuple(1, 10.0))
+        code
+          normalize(value: Float) Tuple2[Int, Float] =
+            if value >= 10000000.0
+              float_format_scales.iter().fold(tuple(0, value),
+                \ state: Tuple2[Int, Float], scale: Tuple2[Int, Float] ->
+                  if state.b >= scale.b
+                    tuple(state.a + scale.a, state.b / scale.b)
+                    state)
+              if value > 0.0 and value <= 0.00001
+                float_format_scales.iter().fold(tuple(0, value),
+                  \ state: Tuple2[Int, Float], scale: Tuple2[Int, Float] ->
+                    if state.b < do(10.0 / scale.b)
+                      tuple(state.a - scale.a, state.b * scale.b) state)
+                tuple(0, value)
+        text
+          Rounding can carry from the fractional part into the integer part, or
+          into the exponent when the normalized mantissa reaches ten.
+        code
+          split_into_integer_decimal_and_exponent(
+            value: Float) Tuple3[Int, Int, Int] =
+            normalized = value.normalize()
+            integral = normalized.b.to_int()
+            scaled = do(normalized.b - integral.to_float()) * 1000000000.0
+            decimal = scaled.to_int()
+            rounded = decimal + if do(scaled - decimal.to_float()) >= 0.5 1 0
+            carry = rounded >= 1000000000
+            whole = integral + if carry 1 0
+            fraction = if carry 0 rounded
+            if normalized.a != 0 and whole >= 10
+              tuple(1, 0, normalized.a + 1)
+              tuple(whole, fraction, normalized.a)
+          format_float_decimals(value: Int, place: Int) String =
+            if value == 0 "" do(
+              digit = value / place
+              rest = mod(value, place)
+              digit.format() + format_float_decimals(rest, place / 10))
+          format_float_finite(value: Float) String =
+            parts = value.split_into_integer_decimal_and_exponent()
+            decimals =
+              if parts.b == 0 "" "." + format_float_decimals(parts.b, 100000000)
+            exponent = if parts.c == 0 "" "e" + parts.c.format()
+            parts.a.format() + decimals + exponent
+          format(value: Float) String =
+            if value.is_nan() "nan"
+            if value.is_negative_infinity() "-inf"
+            if value.is_infinity() "inf"
+            if value < 0.0 "-" + format_float_finite(0.0 - value)
+              format_float_finite(value)
+      code
+        format(bool: Bool) String = if bool "true" "false"
+        format(o: Ordering) String =
+          o %(less "less" equal "equal" greater "greater")
+      code
+        format[A](maybe: Maybe[A], payload_format: fun(A) String) String =
+          maybe %(
+            none "none"
+            some(value) "some(" + payload_format(value) + ")")
+      code
+        format[O, E](
+          result: Result[O, E],
+          ok_format: fun(O) String,
+          error_format: fun(E) String
+          ) String =
+          result %(
+            ok(value) "ok(" + ok_format(value) + ")"
+            error(value) "error(" + error_format(value) + ")")
+      chapter Dynamic values
+        text
+          Dynamic values show two levels by default. At the depth limit, each
+          remaining value is replaced by an ellipsis.
+        code
+          function_name_start(bytes: List[Byte], index: Int, separators: Int) Int =
+            if separators == 0 or index == bytes.length() index
+              function_name_start(bytes, index + 1, if bytes.get(index).to_int() == 47 separators - 1 separators)
+
+          function_name_end(bytes: List[Byte], index: Int) Int =
+            if index == bytes.length() index
+              do(
+                byte = bytes.get(index).to_int()
+                if byte == 40 or byte == 91 index function_name_end(bytes, index + 1))
+
+          reflected_function_name(function: DynamicFunction) String =
+            raw = function.name()
+            bytes = raw.bytes()
+            start = if not(bytes.is_empty()) and do(bytes.get(0).to_int() == 36) function_name_start(bytes, 0, 2) 0
+            end = function_name_end(bytes, start)
+            if end == start or raw == "\\" "<lambda>" string(bytes.slice(start..end))
+
+          format_quoted_string(value: String) String =
+            escaped = value.bytes().iter().flat_map(\ byte: Byte ->
+              code = byte.to_int()
+              if code == 10 "\\n".bytes().iter()
+              if code == 34 "\\\"".bytes().iter()
+              if code == 92 "\\\\".bytes().iter()
+                list(byte).iter()).to_list()
+            "\"" + string(escaped) + "\""
+
+          format(value: Dynamic, depth: Int) String =
+            if depth <= 0 "..."
+              do(
+                value_type = value.dynamic_type()
+                value_type.info() %(
+                  opaque value_type.name()
+                  default value.kind() %(
+                    int(n) n.format()
+                    float(n) n.format()
+                    byte(n) n.to_int().format()
+                    string(text) format_quoted_string(text)
+                    dynamic(inner) format(inner, depth - 1)
+                    type(type) type.name()
+                    struct(fields)
+                      label = value_type.name()
+                      if label == "Nothing" "nothing"
+                        label + "(" + fields.iter().map(\ field: DynamicField ->
+                          field.name + " = " + format(field.value, depth - 1)).join(", ") + ")"
+                    enum(tag)
+                      label = value_type.name()
+                      if label == "Bool" tag.variant
+                        label + "." + tag.variant + if tag.value.dynamic_type().name() == "Nothing" ""
+                          "(" + format(tag.value, depth - 1) + ")"
+                    list(items)
+                      "[" + items.iter().map(\ item: Dynamic -> format(item, depth - 1)).join(" ") + "]"
+                    function(function) reflected_function_name(function))))
+
+          format(value: Dynamic) String = format(value, 2)
+        eval
+          list(list(1, 2), list(3, 4))
   chapter User interface
     text
       Orchard supports two-dimensional graphics. The coordinate system starts at
@@ -2328,15 +2394,21 @@ chapter Orchard
         A notebook is a tree of chapters. Each chapter has a title and a list of
         cells. Text and code cells hold strings; a chapter cell holds another
         chapter, allowing notebooks to nest. An eval cell holds one expression
-        whose result is displayed by the live notebook. Bootstrap compilation
-        skips eval cells, including incomplete expressions while editing.
+        whose result is displayed by the live notebook. Tool cells hold
+        expressions that return interactive tools. Bootstrap compilation skips
+        eval and tool cells, including incomplete expressions while editing.
       text
         The host parses and saves notebook documents. The ABI shared with Zig
         uses record field positions and enum variant names.
       code
         Chapter = struct(title: String, children: List[Cell])
         Cell = enum(
-          text: String, code: String, chapter: Chapter, eval: String)
+          text: String,
+          code: String,
+          chapter: Chapter,
+          eval: String,
+          tool: ToolCell)
+        ToolCell = struct(tool: String, input: String)
       code
         chapter(title: String, children: List[Cell]) Chapter =
           Chapter(title, children)
@@ -2391,6 +2463,20 @@ chapter Orchard
                 Cell.chapter(child.replace_chapter(
                   NotebookPath(indices = path.indices.without_first()),
                   updated)))))
+    chapter Interactive tools
+      text
+        A tool cell has separate tool and input expressions. Opening the
+        chapter or editing the tool expression calls create with the drawing
+        width. The resize callback receives the current state and the new
+        width. The update callback receives input as Dynamic, and clicks use
+        the drawing's native coordinates.
+      code
+        Tool[S] = struct(
+          create: fun(Float) S,
+          update: fun(S, Dynamic) S,
+          render: fun(S) Drawing,
+          mouse_click: fun(S, Position) S,
+          resize: fun(S, Float) S)
     chapter Apps
       text
         Rendering receives the current window size. Handling an event returns
@@ -2450,7 +2536,11 @@ chapter Orchard
         Initializers get more fuel so they can rebuild data such as the font
         table.
       code
-        compiler_eval_fuel = 100000
+        compiler_eval_fuel = 100000000
+      text
+        A tool update may refresh several visible branches in one callback.
+      code
+        compiler_tool_update_fuel = 100000000
       code
         compiler_initializer_fuel = 10000000
     chapter Source types
@@ -4507,6 +4597,7 @@ chapter Orchard
         CompilerAbiParameter = struct()
       code
         compiler_abi_type(name: String) Maybe[Type] =
+          if name == "Tool" some(type[Tool[CompilerAbiParameter]]())
           if name == "Int" some(type[Int]())
           if name == "Float" some(type[Float]())
           if name == "Byte" some(type[Byte]())
@@ -4554,6 +4645,7 @@ chapter Orchard
           if name == "CaseExpr" some(type[CaseExpr]())
           if name == "Chapter" some(type[Chapter]())
           if name == "Cell" some(type[Cell]())
+          if name == "ToolCell" some(type[ToolCell]())
           if name == "Color" some(type[Color]())
           if name == "Position" some(type[Position]())
           if name == "Offset" some(type[Offset]())
@@ -4608,17 +4700,16 @@ chapter Orchard
     chapter Cached cell artifacts
       text
         A cache entry keeps source syntax, resolved exports, dependencies, and
-        the displayed result. The cache distinguishes code from eval even when
-        their source strings happen to match.
+        the displayed result. Each cell kind has its own cache identity.
       code
-        CompilerCellKind = enum(code, eval)
+        CompilerCellKind = enum(code, eval, tool, input)
       code
-        ==(a: CompilerCellKind, b: CompilerCellKind) Bool = a %(code b is code eval b is eval)
+        ==(a: CompilerCellKind, b: CompilerCellKind) Bool = a %(code b is code eval b is eval tool b is tool input b is input)
       code
         CompilerSyntax = enum(code: List[SourceDefinition], eval: SourceExpression)
       code
         CompilerOutput = enum(
-          none, diagnostic: Dynamic, warning: String, string: String, drawing: Drawing, type: SourceType)
+          none, diagnostic: Dynamic, warning: String, string: String, drawing: Drawing, tool: Dynamic, value: Dynamic)
       code
         CompilerCachedCell = struct(
           kind: CompilerCellKind, source: String, hash: Int, syntax: Maybe[CompilerSyntax],
@@ -4635,14 +4726,13 @@ chapter Orchard
           characters = source.chars().iter().skip_while(\ c: Char -> compiler_whitespace(c)).to_list()
           string(characters.reverse().iter().skip_while(\ c: Char -> compiler_whitespace(c)).to_list().reverse())
       text
-        Type checking and execution are separate. Only eval runs an expression
-        for display; code evaluates its declared global initializers and exports
-        checked declarations for subsequent cells.
+        Code cells evaluate global initializers and export checked declarations.
+        Eval and tool cells evaluate an expression for the open chapter.
       code
         CompilerCompiledCell = struct(exports: CompilerExports, output: CompilerOutput, evaluated: Bool)
       code
-        compiler_compile_syntax(environment: CompilerEnvironment, syntax: CompilerSyntax,
-          generation: Int) CompilerCompiledCell =
+        compiler_compile_syntax(environment: CompilerEnvironment, kind: CompilerCellKind,
+          syntax: CompilerSyntax, generation: Int) CompilerCompiledCell =
           syntax %(
             code(definitions)
               _ = compiler_validate_abi(definitions)
@@ -4653,13 +4743,16 @@ chapter Orchard
             eval(expression)
               value = compiler_check(compiler_checker(environment, generation), expression)
               result_type = source_resolve(value.type, environment, list[String]())
+              _ = if do(kind is tool) and result_type.name != "Tool"
+                crash("A tool cell must return Tool[S].") nothing
               output = compiler_execute_checked(value, compiler_eval_fuel) %(
                 crashed(message) CompilerOutput.diagnostic(message)
                 out_of_fuel CompilerOutput.warning("Evaluation ran out of fuel.")
                 returned(result)
-                  if result_type == source_type("String") CompilerOutput.string(result.to_static[String]())
+                  if kind is tool CompilerOutput.tool(result)
+                  if kind is input CompilerOutput.value(result)
                   if result_type == source_type("Drawing") CompilerOutput.drawing(result.to_static[Drawing]())
-                    CompilerOutput.type(value.type))
+                    CompilerOutput.string(format(result)))
               CompilerCompiledCell(exports = compiler_exports(), output, evaluated = true))
       text
         Failures are cached too. A parse failure has no environment dependency;
@@ -4678,7 +4771,7 @@ chapter Orchard
         compiler_parse_cell(kind: CompilerCellKind, source: String) Execution[CompilerSyntax] =
           try(\ -> kind %(
             code CompilerSyntax.code(parse_code(source))
-            eval CompilerSyntax.eval(parse_eval(source))), max_int)
+            default CompilerSyntax.eval(parse_eval(source))), max_int)
       code
         compiler_finish_cell(environment: CompilerEnvironment, kind: CompilerCellKind, source: String,
           hash: Int, generation: Int, parsed: Execution[CompilerSyntax]) CompilerCachedCell =
@@ -4695,7 +4788,7 @@ chapter Orchard
                 code(definitions) compiler_definition_requests(environment, definitions)
                 eval(expression) compiler_read_expression(environment, expression, list[String]()).requests)
               dependencies = compiler_stamps(environment, requests)
-              compiled = try(\ -> compiler_compile_syntax(environment, syntax, generation), max_int) %(
+              compiled = try(\ -> compiler_compile_syntax(environment, kind, syntax, generation), max_int) %(
                 returned(value) value
                 crashed(message) CompilerCompiledCell(exports = compiler_exports(), output = CompilerOutput.diagnostic(message), evaluated = false)
                 out_of_fuel CompilerCompiledCell(exports = compiler_exports(),
@@ -4727,7 +4820,9 @@ chapter Orchard
           eval cells. Children past the active count are kept for recovery from
           a blocking error. Only active children expose results.
         code
-          CompilerCachedNode = enum(text, deferred_eval, cell: CompilerLocation, chapter: CompilerCachedChapter)
+          CompilerToolResult = struct(tool: CompilerLocation, input: CompilerLocation)
+          CompilerCachedNode = enum(text, deferred_eval, cell: CompilerLocation,
+            tool: CompilerToolResult, chapter: CompilerCachedChapter)
           CompilerCachedChapter = struct(
             source: Chapter, input: CompilerEnvironment, output: CompilerEnvironment,
             dependencies: CompilerDependencies, exports: CompilerExports,
@@ -4736,18 +4831,24 @@ chapter Orchard
           CompilerResults = struct(root: Maybe[CompilerCachedChapter])
       chapter Looking up results
         code
-          compiler_result_at(chapter: CompilerCachedChapter, indices: List[Int], depth: Int) Maybe[CompilerCachedCell] =
-            if depth == indices.length() none[CompilerCachedCell]()
+          compiler_node_at(chapter: CompilerCachedChapter, indices: List[Int], depth: Int) Maybe[CompilerCachedNode] =
+            if depth == indices.length() none[CompilerCachedNode]()
               do(
                 index = indices.get(depth)
-                if index < 0 or index >= chapter.active none[CompilerCachedCell]()
-                  chapter.children.get(index) %(
-                    cell(location) if do(depth + 1) == indices.length() some(location.cell) none[CompilerCachedCell]()
-                    chapter(child) compiler_result_at(child, indices, depth + 1)
-                    default none[CompilerCachedCell]()))
+                if index < 0 or index >= chapter.active none[CompilerCachedNode]()
+                  do(
+                    node = chapter.children.get(index)
+                    if do(depth + 1) == indices.length() some(node)
+                      node %(chapter(child) compiler_node_at(child, indices, depth + 1)
+                        default none[CompilerCachedNode]())))
+        code
+          compiler_node(results: CompilerResults, path: NotebookPath) Maybe[CompilerCachedNode] =
+            results.root.flat_map(\ root: CompilerCachedChapter -> compiler_node_at(root, path.indices, 0))
         code
           lookup(results: CompilerResults, path: NotebookPath) Maybe[CompilerCachedCell] =
-            results.root.flat_map(\ root: CompilerCachedChapter -> compiler_result_at(root, path.indices, 0))
+            results.compiler_node(path).flat_map(\ node: CompilerCachedNode ->
+              node %(cell(location) some(location.cell) tool(result) some(result.tool.cell)
+                default none[CompilerCachedCell]()))
         text
           String keys remain useful for diagnostics and inspection. The editor
           already has a NotebookPath and can look up results directly.
@@ -4767,6 +4868,7 @@ chapter Orchard
               path = prefix + "/" + item.index.format()
               item.item %(
                 cell(location) list(NameEntry(name = path, value = location.cell)).iter()
+                tool(result) list(NameEntry(name = path, value = result.tool.cell)).iter()
                 chapter(child) compiler_result_entries(child, path).iter()
                 default list[NameEntry[CompilerCachedCell]]().iter())).to_list()
         code
@@ -4823,21 +4925,25 @@ chapter Orchard
                 + source_types_text(compiler_signature_arguments(signature)) + ")")
         code
           compiler_cell_index_key(kind: CompilerCellKind, source: String, syntax: Maybe[CompilerSyntax]) String =
-            syntax %(
-              some(parsed) parsed %(
-                code(definitions) definitions.iter().fold("code",
-                  \ key: String, item: SourceDefinition -> key + ";" + compiler_declaration_key(item))
-                eval "eval:" + source)
-              none if kind is eval "eval:" + source "raw-code:" + source)
+            if kind is tool "tool:" + source
+            if kind is input "input:" + source
+              syntax %(
+                some(parsed) parsed %(
+                  code(definitions) definitions.iter().fold("code",
+                    \ key: String, item: SourceDefinition -> key + ";" + compiler_declaration_key(item))
+                  eval "eval:" + source)
+                none if kind is eval "eval:" + source "raw-code:" + source)
         code
+          compiler_index_cell(index: NameMap[List[CompilerCachedCell]], cell: CompilerCachedCell) NameMap[List[CompilerCachedCell]] =
+            key = compiler_cell_index_key(cell.kind, cell.source, cell.syntax)
+            candidates = index.lookup(key) or list[CompilerCachedCell]()
+            index.put(key, candidates.push(cell))
+
           compiler_cell_index(children: List[CompilerCachedNode]) NameMap[List[CompilerCachedCell]] =
             children.iter().fold(name_map[List[CompilerCachedCell]](),
               \ index: NameMap[List[CompilerCachedCell]], node: CompilerCachedNode -> node %(
-                cell(location)
-                  cell = location.cell
-                  key = compiler_cell_index_key(cell.kind, cell.source, cell.syntax)
-                  candidates = index.lookup(key) or list[CompilerCachedCell]()
-                  index.put(key, candidates.push(cell))
+                cell(location) compiler_index_cell(index, location.cell)
+                tool(result) compiler_index_cell(compiler_index_cell(index, result.tool.cell), result.input.cell)
                 default index))
         text
           A matching identity selects candidates. Unchanged syntax and valid
@@ -4868,7 +4974,7 @@ chapter Orchard
         code
           compiler_keep_exports(cell: CompilerCachedCell, located: Maybe[CompilerLocation],
             index: NameMap[List[CompilerCachedCell]], recent: List[CompilerCachedCell]) CompilerCachedCell =
-            if do(cell.kind is eval) or do(cell.output is diagnostic) cell
+            if not(cell.kind is code) or do(cell.output is diagnostic) cell
               do(
                 key = compiler_cell_index_key(cell.kind, cell.source, cell.syntax)
                 candidates = index.lookup(key) or list[CompilerCachedCell]()
@@ -5001,12 +5107,37 @@ chapter Orchard
         text
           Walk changed chapters and the path to the open chapter. Child chapters
           can reuse cached dependencies and exports as a unit. Only the open
-          chapter runs eval cells that need a result.
+          chapter runs expression cells that need a result.
         code
+          compiler_push_tool(current: CompilerChapterBuild, state: CompilerPass, result: CompilerToolResult) CompilerChapterBuild =
+            dependencies = result.tool.cell.dependencies.push_all(result.input.cell.dependencies)
+            CompilerChapterBuild(state, children = current.children.push(CompilerCachedNode.tool(result)),
+              dependencies = current.dependencies.push(CompilerDependencies.stamps(dependencies)),
+              exports = current.exports, count = current.count + 2)
+
+          compiler_process_tool(current: CompilerChapterBuild, source: ToolCell, old: Maybe[CompilerToolResult],
+            index: NameMap[List[CompilerCachedCell]], active: Bool) CompilerChapterBuild =
+            if active
+              do(
+                definition = compiler_process_cell(current.state, old.map(\ result: CompilerToolResult -> result.tool),
+                  index, CompilerCellKind.tool, source.tool)
+                input = compiler_process_cell(definition.state, old.map(\ result: CompilerToolResult -> result.input),
+                  index, CompilerCellKind.input, source.input)
+                compiler_push_tool(current, input.state, CompilerToolResult(tool = definition.location, input = input.location)))
+              old %(
+                some(result)
+                  if result.tool.source == source.tool and result.input.source == source.input
+                    compiler_push_tool(current, current.state, result)
+                    CompilerChapterBuild(state = current.state, children = current.children.push(CompilerCachedNode.deferred_eval),
+                      dependencies = current.dependencies, exports = current.exports, count = current.count)
+                none CompilerChapterBuild(state = current.state, children = current.children.push(CompilerCachedNode.deferred_eval),
+                  dependencies = current.dependencies, exports = current.exports, count = current.count))
+
           compiler_process_chapter(state: CompilerPass, source: Chapter,
-            previous: Maybe[CompilerCachedChapter], eval_path: Maybe[List[Int]]) CompilerChapterResult =
+            previous: Maybe[CompilerCachedChapter], eval_path: Maybe[List[Int]],
+            root_tools: Bool) CompilerChapterResult =
             evaluate_here = eval_path.map(\ path: List[Int] -> path.is_empty()) or false
-            reusable = if eval_path is some none[CompilerCachedChapter]() previous.flat_map(\ old: CompilerCachedChapter ->
+            reusable = if do(eval_path is some) or root_tools none[CompilerCachedChapter]() previous.flat_map(\ old: CompilerCachedChapter ->
               if not(equals(old.source.children, source.children)) none[CompilerCachedChapter]()
               if equals(state.environment, old.input) some(old)
                 do(
@@ -5039,10 +5170,14 @@ chapter Orchard
                           target = eval_path.flat_map(\ path: List[Int] ->
                             if path.is_not_empty() and path.first() == item.index some(path.without_first()) none[List[Int]]())
                           result = compiler_process_chapter(current.state, child,
-                            compiler_old_chapter(old_children, item.index, child), target)
+                            compiler_old_chapter(old_children, item.index, child), target, false)
                           CompilerChapterBuild(state = result.state, children = current.children.push(CompilerCachedNode.chapter(result.chapter)),
                             dependencies = current.dependencies.push(result.chapter.dependencies),
                             exports = compiler_join_exports(current.exports, result.chapter.exports), count = current.count + result.chapter.count)
+                        tool(source)
+                          old = old_children.get_maybe(item.index).flat_map(\ node: CompilerCachedNode ->
+                            node %(tool(result) some(result) default none[CompilerToolResult]()))
+                          compiler_process_tool(current, source, old, index, evaluate_here or root_tools)
                         default
                           kind = item.item %(code CompilerCellKind.code default CompilerCellKind.eval)
                           text = item.item %(code(text) text eval(text) text default "")
@@ -5076,7 +5211,7 @@ chapter Orchard
             initial = CompilerPass(previous, recent = previous.recent, environment = compiler_environment(),
               next_generation = previous.next_generation, statistics = compiler_statistics(), stopped = false)
             result = garbage_collect(\ -> compiler_process_chapter(initial, notebook, previous.results.root,
-              visible.map(\ path: NotebookPath -> path.indices)))
+              visible.map(\ path: NotebookPath -> path.indices), visible is none))
             CompilerEvaluation(recent = result.state.recent,
               results = CompilerResults(root = some(result.chapter)), environment = result.state.environment,
               next_generation = result.state.next_generation, statistics = result.state.statistics)
@@ -5821,25 +5956,32 @@ chapter Orchard
         visible chapter. Their generation and width let unchanged results reuse
         their drawing through ordinary edits, hover, and scrolling.
       code
+        NotebookToolCallbacks = struct(update: Dynamic, render: Dynamic, mouse_click: Dynamic, resize: Dynamic)
+        NotebookTool = struct(callbacks: NotebookToolCallbacks, state: Dynamic,
+          input_generation: Maybe[Int], input_issue: Maybe[CompilerOutput])
         NotebookFeedback = struct(
-          output: CompilerOutput, generation: Int, width: Float, drawing: Drawing)
+          output: CompilerOutput, generation: Int, width: Float, drawing: Drawing,
+          tool: Maybe[NotebookTool])
       text
-        Strings are printed directly. Other ordinary values display just their
-        type; diagnostics and resource warnings get explicit labels.
+        Eval values use the Dynamic formatter. Diagnostics and resource warnings
+        get explicit labels.
       code
         notebook_output_text(output: CompilerOutput) String = output %(
           string(value) value
-          type(type) type.format()
           diagnostic(error) "Error: " + compiler_crash_text(error)
           warning(message) "Warning: " + message
           default "")
       text
         Feedback caches its content with eight units of padding. The row draws
         the panel background and clips both halves to one rounded outline. A
-        drawing keeps its aspect ratio and fits the content column.
+        drawing from an eval cell fits the content column. Tool drawings use
+        their native dimensions when layout measures the scrollable extent.
       code
-        notebook_feedback(output: CompilerOutput, generation: Int, width: Float) NotebookFeedback =
-          available = max(1.0, width - 16.0)
+        notebook_feedback_width(width: Float) Float = max(1.0, width - 16.0)
+
+        notebook_feedback(output: CompilerOutput, generation: Int, width: Float,
+          tool: Maybe[NotebookTool]) NotebookFeedback =
+          available = notebook_feedback_width(width)
           checked = output %(
             drawing(image)
               valid = image.size.width.is_finite() and image.size.height.is_finite()
@@ -5848,14 +5990,98 @@ chapter Orchard
             default output)
           content = checked %(
             drawing(image)
-              scale = if image.size.width > available available / image.size.width 1.0
-              extent = image.size * scale
-              Drawing(size = extent, draw = draw_clipped(extent,
-                draw_transformed(transform_scale(scale), image.draw)))
+              if tool is some image
+                do(
+                  scale = if image.size.width > available available / image.size.width 1.0
+                  extent = image.size * scale
+                  Drawing(size = extent, draw = draw_clipped(extent,
+                    draw_transformed(transform_scale(scale), image.draw))))
             default text(notebook_output_text(checked), available).render())
           extent = size(max(width, content.size.width + 16.0), content.size.height + 16.0)
           drawing = Drawing(size = extent, draw = draw_translated(8.0, 8.0, content.draw))
-          NotebookFeedback(output = checked, generation, width, drawing)
+          NotebookFeedback(output = checked, generation, width, drawing, tool)
+      text
+        The compiler caches the tool definition. Each open row holds its own
+        instance and preserves it when the window resizes.
+      code
+        notebook_tool_render(tool: NotebookTool) CompilerOutput =
+          run(tool.callbacks.render, list(tool.state), compiler_eval_fuel) %(
+            returned(image) CompilerOutput.drawing(image.to_static[Drawing]())
+            crashed(message) CompilerOutput.diagnostic(message)
+            out_of_fuel CompilerOutput.warning("Tool rendering ran out of fuel."))
+
+        notebook_tool_with_state(tool: NotebookTool, state: Dynamic) NotebookTool =
+          NotebookTool(callbacks = tool.callbacks, state, input_generation = tool.input_generation,
+            input_issue = tool.input_issue)
+
+        notebook_tool_output(tool: NotebookTool) CompilerOutput =
+          tool.input_issue or notebook_tool_render(tool)
+
+        notebook_tool_after_input(tool: NotebookTool, state: Dynamic, input: CompilerCachedCell,
+          issue: Maybe[CompilerOutput], generation: Int, width: Float) NotebookFeedback =
+          updated = NotebookTool(callbacks = tool.callbacks, state, input_generation = some(input.generation),
+            input_issue = issue)
+          notebook_feedback(notebook_tool_output(updated), generation, width, some(updated))
+
+        notebook_update_tool(tool: NotebookTool, input: CompilerCachedCell, generation: Int,
+          width: Float) NotebookFeedback =
+          output = input.output
+          output %(
+            value(value)
+              run(tool.callbacks.update, list(tool.state, value.to_dynamic()), compiler_tool_update_fuel) %(
+                returned(state)
+                  notebook_tool_after_input(tool, state, input, none[CompilerOutput](), generation, width)
+                crashed(message)
+                  notebook_tool_after_input(tool, tool.state, input, some(CompilerOutput.diagnostic(message)), generation, width)
+                out_of_fuel
+                  issue = CompilerOutput.warning("Tool update ran out of fuel.")
+                  notebook_tool_after_input(tool, tool.state, input, some(issue), generation, width))
+            default notebook_tool_after_input(tool, tool.state, input, some(output), generation, width))
+
+        notebook_resize_feedback(feedback: NotebookFeedback, width: Float) NotebookFeedback =
+          if feedback.width == width feedback
+            feedback.tool %(
+              none notebook_feedback(feedback.output, feedback.generation, width, feedback.tool)
+              some(tool)
+                garbage_collect(\ ->
+                  run(tool.callbacks.resize, list(tool.state, notebook_feedback_width(width).to_dynamic()),
+                    compiler_tool_update_fuel) %(
+                    returned(state)
+                      updated = notebook_tool_with_state(tool, state)
+                      notebook_feedback(notebook_tool_output(updated), feedback.generation, width, some(updated))
+                    crashed(message)
+                      notebook_feedback(CompilerOutput.diagnostic(message), feedback.generation, width, feedback.tool)
+                    out_of_fuel
+                      notebook_feedback(CompilerOutput.warning("Tool resize ran out of fuel."),
+                        feedback.generation, width, feedback.tool))))
+        notebook_tool_feedback(result: CompilerToolResult, old: Maybe[NotebookFeedback], width: Float) NotebookFeedback =
+          definition = result.tool.cell
+          input = result.input.cell
+          existing = old.flat_map(\ previous: NotebookFeedback ->
+            if previous.generation == definition.generation previous.tool none[NotebookTool]())
+          existing %(
+            some(instance)
+              if equals(instance.input_generation, some(input.generation))
+                do(
+                  previous = old.unwrap()
+                  notebook_resize_feedback(previous, width))
+                notebook_update_tool(instance, input, definition.generation, width)
+            none
+              definition.output %(
+                tool(value)
+                  fields = value.kind() %(struct(fields) fields default unreachable())
+                  run(fields.get(0).value, list(notebook_feedback_width(width).to_dynamic()), compiler_eval_fuel) %(
+                    returned(state)
+                      callbacks = NotebookToolCallbacks(update = fields.get(1).value, render = fields.get(2).value,
+                        mouse_click = fields.get(3).value, resize = fields.get(4).value)
+                      instance = NotebookTool(callbacks, state, input_generation = none[Int](), input_issue = none[CompilerOutput]())
+                      notebook_update_tool(instance, input, definition.generation, width)
+                    crashed(message)
+                      notebook_feedback(CompilerOutput.diagnostic(message), definition.generation, width, none[NotebookTool]())
+                    out_of_fuel
+                      notebook_feedback(CompilerOutput.warning("Tool creation ran out of fuel."),
+                        definition.generation, width, none[NotebookTool]()))
+                default notebook_feedback(definition.output, definition.generation, width, none[NotebookTool]())))
     chapter Rows and chapter layout
       text
         A row is a breadcrumb, the chapter title, or one cell. All rows use the
@@ -5867,13 +6093,33 @@ chapter Orchard
           Links carry the path they should open.
         code
           NotebookRowKind = enum(
-            breadcrumb: NotebookPath, title, text, code, chapter: NotebookPath, eval)
+            breadcrumb: NotebookPath, title, text, code, chapter: NotebookPath, eval, tool)
         text
           Every row keeps a concrete editable-text cache and a display scale.
           The parent decides whether that cache is currently editable.
         code
+          NotebookInput = struct(editor: EditableText, selected: Bool)
           NotebookRow = struct(kind: NotebookRowKind, editor: EditableText, scale: Float,
-            feedback: Maybe[NotebookFeedback])
+            input: Maybe[NotebookInput], feedback: Maybe[NotebookFeedback])
+        code
+          editing_input(row: NotebookRow) Bool =
+            row.input %(some(input) input.selected none false)
+
+          active_editor(row: NotebookRow) EditableText =
+            row.input %(some(input) if input.selected input.editor row.editor none row.editor)
+
+          select_input(row: NotebookRow, selected: Bool) NotebookRow =
+            NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, feedback = row.feedback,
+              input = row.input.map(\ input: NotebookInput -> NotebookInput(editor = input.editor, selected)))
+
+          with_editor(row: NotebookRow, editor: EditableText) NotebookRow =
+            if row.editing_input()
+              NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, feedback = row.feedback,
+                input = some(NotebookInput(editor, selected = true)))
+              NotebookRow(kind = row.kind, editor, scale = row.scale, input = row.input, feedback = row.feedback)
+
+          with_feedback(row: NotebookRow, feedback: Maybe[NotebookFeedback]) NotebookRow =
+            NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, input = row.input, feedback)
       chapter Measuring rows
         text
           Keep a margin around the content and cap its width so prose remains
@@ -5894,12 +6140,11 @@ chapter Orchard
             size(layout.size.width + do(2.0 * notebook_left(window)),
               layout.size.height + 48.0)
         text
-          All row contents start eight units from the left edge. Text cells have
-          four units of vertical padding; breadcrumbs have two, and the other
-          rows have eight.
+          Most rows use eight units of horizontal padding. Tool fields use six.
+          Text and breadcrumb rows have less vertical padding than code rows.
         code
           row_padding(kind: NotebookRowKind) Offset =
-            offset(8.0, kind %(breadcrumb 2.0 text 4.0 default 8.0))
+            if kind is tool offset(6.0, 5.0) offset(8.0, kind %(breadcrumb 2.0 text 4.0 default 8.0))
         text
           A row uses the padding associated with its kind.
         code
@@ -5913,30 +6158,61 @@ chapter Orchard
           Subtract padding and divide by the display scale to express the
           available width in the text layout's native units.
         code
-          row_constraints(row: NotebookRow, width: Float) TextConstraints =
-            text_constraints(do(width - do(2.0 * row.row_padding().x)) / row.scale)
+          tool_split(row: NotebookRow, width: Float) Float =
+            natural = row.editor.text.layout.size.width + do(2.0 * row.row_padding().x) + 2.0
+            min(natural, width - min(64.0, width / 2.0))
+
+          row_constraints(kind: NotebookRowKind, scale: Float, width: Float) TextConstraints =
+            if kind is tool TextConstraints(max_width = none[Float]())
+              text_constraints(do(width - do(2.0 * kind.row_padding().x)) / scale)
+
+          tool_input_constraints(row: NotebookRow, width: Float) TextConstraints =
+            text_constraints(width - tool_split(row, width) - do(2.0 * row.row_padding().x))
+
+          fit_tool_input(row: NotebookRow, width: Float) NotebookRow =
+            row.input %(
+              some(input)
+                NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, feedback = row.feedback,
+                  input = some(NotebookInput(editor = input.editor.update(row.tool_input_constraints(width)),
+                    selected = input.selected)))
+              none row)
+
+          tool_field_scroll(row: NotebookRow, width: Float, editing: Bool) Float =
+            if editing and do(row.kind is tool)
+              do(
+                split = tool_split(row, width)
+                field = if row.editing_input() width - split split
+                editor = row.active_editor()
+                cursor = editor.positions.get(editor.cursor.active)
+                max(0.0, cursor.x - field + do(2.0 * row.row_padding().x) + 2.0))
+              0.0
         text
-          A missing result also clears feedback after a blocking code error.
-          Otherwise, retain an existing drawing for the same generation and
-          width.
+          The tool expression's generation identifies the instance. Input
+          results advance independently and keep the existing instance.
         code
-          with_feedback(row: NotebookRow, result: Maybe[CompilerCachedCell], width: Float) NotebookRow =
-            feedback = result.flat_map(\ cell: CompilerCachedCell ->
-              if cell.output is none none[NotebookFeedback]()
-                row.feedback %(
-                  some(old)
-                    if old.generation == cell.generation and old.width == width some(old)
-                      some(notebook_feedback(cell.output, cell.generation, width))
-                  none some(notebook_feedback(cell.output, cell.generation, width))))
-            NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, feedback)
+          with_feedback(row: NotebookRow, result: Maybe[CompilerCachedNode], width: Float) NotebookRow =
+            result %(
+              none if row.kind is tool row row.with_feedback(none[NotebookFeedback]())
+              some(node)
+                node %(
+                  tool(result) row.with_feedback(some(garbage_collect(\ ->
+                    notebook_tool_feedback(result, row.feedback, width))))
+                  cell(location)
+                    cell = location.cell
+                    feedback = if cell.output is none none[NotebookFeedback]()
+                      row.feedback %(
+                        some(old)
+                          if old.generation == cell.generation and old.width == width some(old)
+                            some(notebook_feedback(cell.output, cell.generation, width, none[NotebookTool]()))
+                        none some(notebook_feedback(cell.output, cell.generation, width, none[NotebookTool]())))
+                    row.with_feedback(feedback)
+                  default row.with_feedback(none[NotebookFeedback]())))
         text
-          Construct the text cache at the row's final width immediately,
-          avoiding a second layout just to apply its padding.
+          Construct the text cache at the row's final width immediately.
         code
           notebook_row(kind: NotebookRowKind, value: String, scale: Float, width: Float) NotebookRow =
-            padding = kind.row_padding()
-            NotebookRow(kind, scale, editor = editable_text(value,
-              text_constraints(do(width - do(2.0 * padding.x)) / scale)), feedback = none[NotebookFeedback]())
+            NotebookRow(kind, scale, editor = editable_text(value, row_constraints(kind, scale, width)),
+              input = none[NotebookInput](), feedback = none[NotebookFeedback]())
         text
           Measure the scaled text and include its padding. An empty row still
           has a line of height, while long unbroken text can extend the
@@ -5945,8 +6221,11 @@ chapter Orchard
           notebook_body_size(row: NotebookRow, width: Float) Size =
             measured = row.editor.text.render().size
             padding = 2.0 * row.row_padding()
-            size(max(width, do(measured.width + 2.0) * row.scale + padding.x),
-              max(text_line_height, measured.height) * row.scale + padding.y)
+            row.input %(
+              some(input) size(width, max(text_line_height, max(measured.height, input.editor.text.render().size.height))
+                + padding.y)
+              none size(max(width, do(measured.width + 2.0) * row.scale + padding.x),
+                max(text_line_height, measured.height) * row.scale + padding.y))
         text
           Input and feedback meet without a gap. Their combined size defines the
           single rounded outline used when drawing the two-part cell.
@@ -5995,6 +6274,10 @@ chapter Orchard
               text(value) notebook_row(NotebookRowKind.text, value, 1.0, width)
               code(value) notebook_row(NotebookRowKind.code, value, 1.0, width)
               eval(value) notebook_row(NotebookRowKind.eval, value, 1.0, width)
+              tool(value)
+                row = notebook_row(NotebookRowKind.tool, value.tool, 1.0, width)
+                NotebookRow(kind = row.kind, editor = row.editor, scale = row.scale, feedback = row.feedback,
+                  input = some(NotebookInput(editor = editable_text(value.input, row.tool_input_constraints(width)), selected = false)))
               chapter(child) notebook_row(NotebookRowKind.chapter(path), child.title, 1.0, width))
         text
           After inserting, deleting, or moving cells, chapter-link indices may
@@ -6004,7 +6287,7 @@ chapter Orchard
             rows.iter().map_indexed(\ index: Int, row: NotebookRow ->
               NotebookRow(editor = row.editor, scale = row.scale, kind = row.kind %(
                 chapter NotebookRowKind.chapter(path.push(index - path.indices.length() - 1))
-                default row.kind), feedback = row.feedback)).to_list()
+                default row.kind), input = row.input, feedback = row.feedback)).to_list()
         text
           Assemble a chapter in reading order: ancestor breadcrumbs, its own
           title, then its child cells.
@@ -6043,8 +6326,8 @@ chapter Orchard
           width = notebook_width(view.scroll.viewport)
           rows = view.rows.iter().map_indexed(\ index: Int, row: NotebookRow ->
             cell = index - path.indices.length() - 1
-            result = if cell < 0 none[CompilerCachedCell]()
-              evaluation.results.lookup(path.push(cell))
+            result = if cell < 0 none[CompilerCachedNode]()
+              evaluation.results.compiler_node(path.push(cell))
             row.with_feedback(result, width)).to_list()
           layout = notebook_layout(rows, width)
           ChapterView(rows, layout, scroll = view.scroll.update(view.scroll.viewport,
@@ -6109,8 +6392,10 @@ chapter Orchard
       code
         update_row(view: ChapterView, index: Int, row: NotebookRow) ChapterView =
           rows = view.rows.set(index, row)
-          layout = if row.editor.revision == view.rows.get(index).editor.revision
-            view.layout notebook_layout(rows, notebook_width(view.scroll.viewport))
+          old = view.rows.get(index)
+          width = notebook_width(view.scroll.viewport)
+          layout = if equals(row.column_item(width).size, old.column_item(width).size)
+            view.layout notebook_layout(rows, width)
           ChapterView(rows, layout,
             scroll = view.scroll.update(view.scroll.viewport,
               notebook_content_size(layout, view.scroll.viewport)),
@@ -6125,9 +6410,11 @@ chapter Orchard
               width = notebook_width(window)
               rows = view.rows.iter().map(\ row: NotebookRow ->
                 NotebookRow(kind = row.kind, scale = row.scale,
-                  editor = row.editor.update(row.row_constraints(width)), feedback = row.feedback.map(
-                    \ old: NotebookFeedback -> if old.width == width old
-                      notebook_feedback(old.output, old.generation, width)))).to_list()
+                  editor = row.editor.update(row_constraints(row.kind, row.scale, width)),
+                  input = row.input.map(\ input: NotebookInput -> NotebookInput(
+                    editor = input.editor.update(row.tool_input_constraints(width)), selected = input.selected)),
+                  feedback = row.feedback.map(
+                    \ old: NotebookFeedback -> notebook_resize_feedback(old, width)))).to_list()
               layout = notebook_layout(rows, width)
               ChapterView(rows, layout, scroll = view.scroll.update(window,
                 notebook_content_size(layout, window)),
@@ -6140,8 +6427,12 @@ chapter Orchard
         reveal_cursor(view: ChapterView) ChapterView =
           row = view.rows.get(view.focus)
           bounds = view.layout.bounds.get(view.focus)
-          pos = row.editor.positions.get(row.editor.cursor.active)
-          x = bounds.left + notebook_left(view.scroll.viewport) + row.row_padding().x + do(pos.x * row.scale)
+          editor = row.active_editor()
+          pos = editor.positions.get(editor.cursor.active)
+          width = notebook_width(view.scroll.viewport)
+          field = if row.editing_input() tool_split(row, width) 0.0
+          x = bounds.left + notebook_left(view.scroll.viewport) + field + row.row_padding().x
+            + do(pos.x * row.scale) - row.tool_field_scroll(width, true)
           y = bounds.top + 24.0 + row.row_padding().y + do(pos.y * row.scale)
           view.with_scroll(view.scroll.reveal(rectangle(position(x, y),
             size(2.0 * row.scale, do(text_line_height * row.scale) + 24.0))))
@@ -6157,8 +6448,8 @@ chapter Orchard
               visible = if view.editing view.reveal_cursor() view.with_focus(view.focus, false)
               e.with_view(visible))
       text
-        Startup checks code cells. Navigation and code or eval edits also
-        evaluate the open chapter's eval cells.
+        Startup checks code cells and opens the root's tools. Navigation and
+        source edits evaluate the open chapter's tools and eval cells.
       code
         refresh_evaluation(e: NotebookEditor, visible: Maybe[NotebookPath]) NotebookEditor =
           e.evaluation %(
@@ -6205,9 +6496,14 @@ chapter Orchard
       code
         commit_editor(e: NotebookEditor, editor: EditableText) NotebookEditor =
           row = e.view.rows.get(e.view.focus)
-          next_view = e.view.update_row(e.view.focus,
-            NotebookRow(kind = row.kind, scale = row.scale, editor, feedback = row.feedback))
-          if editor.revision == row.editor.revision e.with_view(next_view.reveal_cursor())
+          changed = editor.revision != row.active_editor().revision
+          feedback = if do(row.kind is tool) and changed and not(row.editing_input())
+            none[NotebookFeedback]() row.feedback
+          updated_row = row.with_editor(editor).with_feedback(feedback)
+          edited = if changed and not(row.editing_input())
+            updated_row.fit_tool_input(notebook_width(e.view.scroll.viewport)) updated_row
+          next_view = e.view.update_row(e.view.focus, edited)
+          if not(changed) e.with_view(next_view.reveal_cursor())
             do(
               current = e.notebook.get(e.path)
               value = editor.text.value
@@ -6217,17 +6513,19 @@ chapter Orchard
                 text Chapter(title = current.title, children = current.children.set(index, Cell.text(value)))
                 code Chapter(title = current.title, children = current.children.set(index, Cell.code(value)))
                 eval Chapter(title = current.title, children = current.children.set(index, Cell.eval(value)))
+                tool Chapter(title = current.title, children = current.children.set(index, Cell.tool(
+                  ToolCell(tool = edited.editor.text.value, input = edited.input.unwrap().editor.text.value))))
                 default current)
               next = NotebookEditor(notebook = e.notebook.replace_chapter(e.path, updated), path = e.path,
                 view = next_view.reveal_cursor(), status = e.status.update("Unsaved changes"), pointer = e.pointer, evaluation = e.evaluation)
-              row.kind %(code next.refresh_evaluation() eval next.refresh_evaluation() default next))
+              row.kind %(code next.refresh_evaluation() eval next.refresh_evaluation() tool next.refresh_evaluation() default next))
       text
         Character events affect only an active text editor. Whole-cell selection
         alone does not insert text.
       code
         edit_character(e: NotebookEditor, code: Int) NotebookEditor =
           if not(e.view.editing) e
-            e.commit_editor(e.view.rows.get(e.view.focus).editor.editable_character(code))
+            e.commit_editor(e.view.rows.get(e.view.focus).active_editor().editable_character(code))
       text
         Activating a link navigates to its chapter. Activating an editable row
         instead places it in text-editing mode.
@@ -6239,12 +6537,12 @@ chapter Orchard
             default e.with_view(e.view.with_focus(e.view.focus, true).reveal_cursor()))
     chapter Inserting, deleting, and moving cells
       text
-        Ctrl+T inserts text, Ctrl+N inserts code, and Ctrl+E inserts an eval
-        expression, directly in editing mode. Ctrl+K creates a chapter and opens
-        its title editor. Insertions follow the current cell, or go first when
-        the title or breadcrumbs are selected. Delete removes a selected cell,
-        including a chapter's entire subtree. Alt+Up/Down swaps cells and keeps
-        the moved cell selected.
+        Ctrl+T inserts text, Ctrl+N inserts code, Ctrl+E inserts an eval, and
+        Ctrl+U inserts a tool cell. Ctrl+K creates a chapter and opens its title
+        editor. Insertions follow the current cell, or go first when the title
+        or breadcrumbs are selected. Delete removes a selected cell, including a
+        chapter's entire subtree. Alt+Up/Down swaps cells and keeps the moved
+        cell selected.
       text
         Insert after the selected cell, or at the beginning from a title or
         breadcrumb. New text and code cells enter editing immediately; a new
@@ -6311,14 +6609,41 @@ chapter Orchard
         Undo scrolling, the outer margin, the row position, padding, and scale
         to convert a window coordinate into text-layout coordinates.
       code
-        row_local(view: ChapterView, index: Int, pos: Position) Position =
-          row = view.rows.get(index)
+        row_local(view: ChapterView, index: Int, row: NotebookRow, pos: Position, editing: Bool) Position =
           bounds = view.layout.bounds.get(index)
-          position(do(pos.x + view.scroll.offset.x - notebook_left(view.scroll.viewport) - bounds.left - row.row_padding().x) / row.scale,
+          width = notebook_width(view.scroll.viewport)
+          field = if row.editing_input() tool_split(row, width) 0.0
+          position(do(pos.x + view.scroll.offset.x - notebook_left(view.scroll.viewport) - bounds.left - field
+              - row.row_padding().x) / row.scale + row.tool_field_scroll(width, editing),
             do(pos.y + view.scroll.offset.y - 24.0 - bounds.top - row.row_padding().y) / row.scale)
       text
         Use column bounds to pick a row. Links navigate immediately; clicking
         text enters editing and establishes the start of a pointer selection.
+      code
+        notebook_tool_click(e: NotebookEditor, index: Int, local: Position) NotebookEditor =
+          row = e.view.rows.get(index)
+          row.feedback %(
+            some(feedback)
+              feedback.tool %(
+                some(tool)
+                  feedback.output %(
+                    drawing(image)
+                      if not(rectangle(position(0.0, 0.0), image.size).contains(local)) e
+                        run(tool.callbacks.mouse_click, list(tool.state, local.to_dynamic()), compiler_eval_fuel) %(
+                          returned(state)
+                            if equals(state, tool.state) e
+                              do(
+                                updated = notebook_tool_with_state(tool, state)
+                                output = notebook_tool_render(updated)
+                                next = notebook_feedback(output, feedback.generation, feedback.width, some(updated))
+                                if next.output is drawing
+                                  e.with_view(e.view.update_row(index, row.with_feedback(some(next))))
+                                  e.set_status(notebook_output_text(next.output)))
+                          crashed(message) e.set_status(notebook_output_text(CompilerOutput.diagnostic(message)))
+                          out_of_fuel e.set_status("Tool click ran out of fuel."))
+                    default e)
+                none e)
+            none e)
       code
         mouse_pressed(e: NotebookEditor, pos: Position) NotebookEditor =
           point = pos + e.view.scroll.offset - offset(notebook_left(e.view.scroll.viewport), 24.0)
@@ -6328,14 +6653,23 @@ chapter Orchard
               selected = e.with_view(e.view.with_focus(index, false))
               bounds = e.view.layout.bounds.get(index)
               y = pos.y + e.view.scroll.offset.y - 24.0 - bounds.top
-              if y >= row.notebook_body_size(notebook_width(e.view.scroll.viewport)).height selected
+              body_height = row.notebook_body_size(notebook_width(e.view.scroll.viewport)).height
+              if y >= body_height
+                if do(row.kind is tool) and pos.y < do(e.view.scroll.viewport.height - 20.0)
+                  do(
+                    target = selected.with_view(selected.view.with_scroll(e.view.scroll))
+                    garbage_collect(\ -> notebook_tool_click(target, index,
+                      position(point.x - 8.0, y - body_height - 8.0))))
+                  selected
                 row.kind %(
                 breadcrumb(path) selected.navigate(path, false)
                 chapter(path) selected.navigate(path, false)
                 default
                   do(
-                    editor = row.editor.pick(e.view.row_local(index, pos), false)
-                    view = e.view.update_row(index, NotebookRow(kind = row.kind, scale = row.scale, editor, feedback = row.feedback))
+                    field = row.select_input(point.x >= tool_split(row, notebook_width(e.view.scroll.viewport)))
+                    same_field = e.view.focus == index and e.view.editing and row.editing_input() == field.editing_input()
+                    editor = field.active_editor().pick(e.view.row_local(index, field, pos, same_field), false)
+                    view = e.view.update_row(index, field.with_editor(editor))
                     selected.with_view(ChapterView(rows = view.rows, layout = view.layout,
                       scroll = view.scroll, focus = index, editing = true, dragging = true))))))
       text
@@ -6347,7 +6681,7 @@ chapter Orchard
           if not(next.view.dragging) next
             do(
               row = next.view.rows.get(next.view.focus)
-              next.commit_editor(row.editor.pick(next.view.row_local(next.view.focus, pos), true)))
+              next.commit_editor(row.active_editor().pick(next.view.row_local(next.view.focus, row, pos, true), true)))
       text
         Escape leaves editing before navigating to a parent. Tab changes rows;
         arrows either move a text cursor or select a neighbor, depending on
@@ -6359,13 +6693,17 @@ chapter Orchard
             if e.view.editing e.with_view(e.view.with_focus(e.view.focus, false))
               e.parent_chapter()
           if code == key_tab and not(key.control) and not(key.alt)
-            e.with_view(e.view.with_focus(e.view.focus + if key.shift do(0 - 1) 1, false))
+            do(
+              row = e.view.rows.get(e.view.focus)
+              if e.view.editing and do(row.kind is tool) and row.editing_input() == key.shift
+                e.with_view(e.view.update_row(e.view.focus, row.select_input(not(key.shift))).reveal_cursor())
+                e.with_view(e.view.with_focus(e.view.focus + if key.shift do(0 - 1) 1, false)))
           if e.view.editing
             do(
               row = e.view.rows.get(e.view.focus)
               if code == key_enter and do(row.kind is title)
                 e.with_view(e.view.with_focus(e.view.focus, false))
-                e.commit_editor(row.editor.editable_key(key)))
+                e.commit_editor(row.active_editor().editable_key(key)))
           if key.alt and do(code == key_arrow_up or code == key_arrow_down)
             e.move_cell(if code == key_arrow_up do(0 - 1) 1)
           if code == key_arrow_down or code == key_arrow_up
@@ -6384,6 +6722,7 @@ chapter Orchard
               if code == 84 e.insert_cell(Cell.text(""))
               if code == 78 e.insert_cell(Cell.code(""))
               if code == 69 e.insert_cell(Cell.eval(""))
+              if code == 85 e.insert_cell(Cell.tool(ToolCell(tool = "", input = "")))
               if code == 75 e.insert_cell(Cell.chapter(chapter("", list[Cell]())))
               notebook_edit_key(e, key))
             notebook_edit_key(e, key)
@@ -6410,18 +6749,38 @@ chapter Orchard
         scale its cached text. Only the active editor adds a text-selection
         overlay.
       code
+        render_tool_fields(row: NotebookRow, width: Float, height: Float, input: NotebookInput,
+          editing: Bool) DrawCommand =
+          field = tool_split(row, width)
+          padding = row.row_padding()
+          shift = row.tool_field_scroll(width, editing)
+          y = padding.y
+          left_editing = editing and not(input.selected)
+          right_editing = editing and input.selected
+          draw_all(list(
+            draw_colored_rect(size(field, height), color(if left_editing "#b99bdf" "#c5a9e8")),
+            draw_clipped(rectangle(padding.x, y, field - padding.x, height),
+              draw_translated(padding.x - if left_editing shift 0.0, y, row.editor.render(left_editing).draw)),
+            draw_clipped(rectangle(field + padding.x, y, width - padding.x, height),
+              draw_translated(field + padding.x - if right_editing shift 0.0, y, input.editor.render(right_editing).draw))))
+      code
         render(row: NotebookRow, width: Float, focused: Bool, hovered: Bool, editing: Bool) DrawCommand =
           extent = row.notebook_body_size(width)
           background = row.kind %(
             chapter color(if focused or hovered "#b8dcb2" "#d9efd3")
             code color(if focused "#f5e6a8" "#fff6cf")
             eval color(if focused "#f5e6a8" "#fff6cf")
+            tool color(if focused "#e8dcf8" "#eee6fa")
             default color(if focused "#e6edf5" "#ffffff"))
           padding = row.row_padding()
-          input = draw_translated(padding,
-            draw_transformed(transform_scale(row.scale), row.editor.render(editing).draw))
+          input = row.input %(
+            some(field) render_tool_fields(row, width, extent.height, field, editing)
+            none draw_translated(padding, draw_transformed(transform_scale(row.scale), row.editor.render(editing).draw)))
           row.feedback %(
-            none draw_all(list(draw_filled_path(rounded_rect_path(6.0, extent), background), input))
+            none
+              if row.kind is tool
+                draw_clipped(rounded_rect_path(6.0, extent), draw_all(list(draw_colored_rect(extent, background), input)))
+                draw_all(list(draw_filled_path(rounded_rect_path(6.0, extent), background), input))
             some(feedback)
               combined = row.column_item(width).size
               lower = feedback.output %(
@@ -6468,7 +6827,7 @@ chapter Orchard
         notebook_editor(root: Chapter, window: Size) NotebookEditor =
           NotebookEditor(notebook = root, path = notebook_path(),
             view = chapter_view(root, notebook_path(), window),
-            status = text("Ctrl+S save  |  Ctrl+T text  Ctrl+N code  Ctrl+E eval  Ctrl+K chapter  |  Esc select / parent"), pointer = none[Position](), evaluation = some(compiler_evaluation())).refresh_evaluation(none[NotebookPath]())
+            status = text("Ctrl+S save  |  Ctrl+T text  Ctrl+N code  Ctrl+E eval  Ctrl+U tool  Ctrl+K chapter  |  Esc select / parent"), pointer = none[Position](), evaluation = some(compiler_evaluation())).refresh_evaluation(none[NotebookPath]())
       text
         Dispatch host events to the concrete editor functions. Wheel events
         change only scroll state, and save feedback updates only the status
@@ -6508,9 +6867,318 @@ chapter Orchard
       code
         main(notebook: Chapter) App =
           notebook_app(notebook_editor(notebook, size(800.0, 600.0)))
-  chapter Flamegraph-Like Debugging Tool
+  chapter Tracing
     text
-      I want to build some tool that shows you which functions are being called.
+      Tracing executes a zero-argument lambda. It reflects on the function to
+      get its code and uses a tree-walking interpreter to walk it and see which
+      other functions it calls with which values. It calls those functions
+      directly, using the full performance JIT-compiled version. As you click
+      the calls to dig deeper into the trace, more of the code is interpreted
+      and less of the code is compiled.
+    chapter Implementation
+      text
+        Captures are already embedded in reflected expressions. The interpreter
+        tracks arguments and local bindings, and uses the verifier to construct
+        typed values and closures from their already-evaluated inputs.
+      code
+        trace_glyphs =
+          ink = color("#26314a")
+          text_glyphs.push(fallback_glyph).iter().map(\ glyph: Glyph -> draw_glyph(glyph, ink)).to_list()
+      code
+        trace_label(value: String, width: Float) Drawing =
+          chars = value.chars()
+          layout = layout_text(chars, width)
+          visible = chars.iter().filter(\ character: Char -> character.codepoint != 10)
+          commands = zip(visible, layout.glyphs.iter()).map(\ pair: Tuple2[Char, PositionedGlyph] ->
+            codepoint = pair.a.codepoint
+            index = if codepoint >= 32 and codepoint <= 126 codepoint - 32 trace_glyphs.length() - 1
+            pos = pair.b.position
+            draw_translated(pos.x, pos.y, trace_glyphs.get(index))).to_list()
+          # Trailing spaces can extend a wrapped line past its visible glyphs.
+          measured = if layout.size.width <= width layout.size.width
+            layout.glyphs.iter().fold(0.0, \ extent: Float, item: PositionedGlyph ->
+              if item.glyph.paths.is_empty() extent max(extent, item.position.x + item.glyph.width))
+          Drawing(draw = draw_all(commands), size = size(measured, layout.size.height))
+
+      code
+        TraceInvocation = struct(function: DynamicFunction, arguments: List[Dynamic])
+        TraceLabel = struct(width: Float, drawing: Drawing)
+        TraceCall = struct(name: String, expression: String, label: String, drawing: Maybe[TraceLabel],
+          pending: Maybe[TraceInvocation], expanded: Bool, children: List[TraceCall])
+        TraceResult = struct(value: Dynamic, calls: List[TraceCall])
+        TraceValues = struct(values: List[Dynamic], calls: List[TraceCall])
+
+        trace_value(value: Dynamic) TraceResult = TraceResult(value, calls = list[TraceCall]())
+
+        trace_run(function: Dynamic, arguments: List[Dynamic]) Dynamic =
+          run(function, arguments, max_int) %(
+            returned(value) value
+            crashed(message) crash(message)
+            out_of_fuel crash("Trace ran out of fuel."))
+
+        trace_lookup(scope: LinkedList[DynamicField], name: String) Dynamic =
+          scope %(
+            empty unreachable()
+            more(item)
+              if item.head.name == name item.head.value trace_lookup(item.tail, name))
+
+        trace_arguments(fields: List[FieldType], values: List[Dynamic], index: Int,
+          scope: LinkedList[DynamicField]) LinkedList[DynamicField] =
+          if index == fields.length() scope
+            trace_arguments(fields, values, index + 1,
+              cons(DynamicField(name = fields.get(index).name, value = values.get(index)), scope))
+
+        trace_body(function: DynamicFunction, arguments: List[Dynamic]) TraceResult =
+          scope = trace_arguments(function.arguments(), arguments, 0, empty_linked_list[DynamicField]())
+          trace_expression(function.code(), scope)
+
+        trace_values(expressions: List[Expr], scope: LinkedList[DynamicField], index: Int,
+          collected: TraceValues) TraceValues =
+          if index == expressions.length() collected
+            do(
+              result = trace_expression(expressions.get(index), scope)
+              trace_values(expressions, scope, index + 1,
+                TraceValues(values = collected.values.push(result.value), calls = collected.calls.push_all(result.calls))))
+
+        trace_values(expressions: List[Expr], scope: LinkedList[DynamicField]) TraceValues =
+          trace_values(expressions, scope, 0, TraceValues(values = list[Dynamic](), calls = list[TraceCall]()))
+
+        trace_after(value: TraceResult, next: TraceResult) TraceResult =
+          TraceResult(value = next.value, calls = value.calls.push_all(next.calls))
+
+        trace_leaf(body: Expr) Dynamic =
+          trace_run(compile("$trace", list[FieldType](), body), list[Dynamic]())
+
+        trace_capture(body: Expr, scope: LinkedList[DynamicField]) Expr =
+          scope %(
+            empty body
+            more(item) trace_capture(Expr.binding(BindingExpr(name = item.head.name,
+              value = Expr.value(item.head.value), body)), item.tail))
+
+        trace_functions(group: FunctionsExpr, scope: LinkedList[DynamicField]) LinkedList[DynamicField] =
+          body = group.bindings.iter().fold(Expr.list(type[Dynamic]()), \ values: Expr, binding: FunctionBinding ->
+            value = Expr.op(OpExpr(op = Op.to_dynamic,
+              args = list(Expr.name(FieldType(name = binding.name, type = binding.type)))))
+            Expr.op(OpExpr(op = Op.list_push, args = list(values, value))))
+          closures = trace_leaf(trace_capture(Expr.functions(FunctionsExpr(bindings = group.bindings, body)), scope))
+            .to_static[List[Dynamic]]()
+          zip(group.bindings.iter(), closures.iter()).fold(scope,
+            \ scope: LinkedList[DynamicField], pair: Tuple2[FunctionBinding, Dynamic] ->
+              cons(DynamicField(name = pair.a.name, value = pair.b), scope))
+
+        trace_switch(branch: Switch, value: Dynamic, scope: LinkedList[DynamicField]) TraceResult =
+          selected = value.kind() %(enum(selected) selected default unreachable())
+          branch.cases.iter().filter(\ arm: CaseExpr -> arm.variant == selected.variant).get_maybe(0) %(
+            some(arm)
+              locals = arm.binding %(some(name) cons(DynamicField(name, value = selected.value), scope) none scope)
+              trace_expression(arm.body, locals)
+            none trace_expression(branch.otherwise.unwrap(), scope))
+
+        trace_expression(expression: Expr, scope: LinkedList[DynamicField]) TraceResult =
+          expression %(
+            value(value) trace_value(value)
+            name(field) trace_value(trace_lookup(scope, field.name))
+            binding(binding)
+              value = trace_expression(binding.value, scope)
+              trace_after(value, trace_expression(binding.body, cons(DynamicField(name = binding.name, value = value.value), scope)))
+            if_(branch)
+              condition = trace_expression(branch.condition, scope)
+              selected = if condition.value.to_static[Bool]() branch.then branch.otherwise
+              trace_after(condition, trace_expression(selected, scope))
+            function(function) trace_value(trace_leaf(trace_capture(Expr.function(function), scope)))
+            call(call)
+              function = trace_expression(call.function, scope)
+              arguments = trace_values(call.arguments, scope)
+              invoked = trace_call(function.value, arguments.values)
+              TraceResult(value = invoked.value, calls = function.calls.push_all(arguments.calls).push_all(invoked.calls))
+            struct(record)
+              fields = trace_values(record.fields, scope)
+              values = fields.values.iter().map(\ value: Dynamic -> Expr.value(value)).to_list()
+              TraceResult(value = trace_leaf(Expr.struct(StructExpr(type = record.type, fields = values))), calls = fields.calls)
+            enum(tag)
+              value = trace_expression(tag.value, scope)
+              trace_after(value, trace_value(trace_leaf(Expr.enum(EnumExpr(type = tag.type,
+                variant = tag.variant, value = Expr.value(value.value))))))
+            field(field)
+              value = trace_expression(field.value, scope)
+              fields = value.value.kind() %(struct(fields) fields default unreachable())
+              selected = fields.iter().filter(\ item: DynamicField -> item.name == field.name).get(0)
+              TraceResult(value = selected.value, calls = value.calls)
+            switch(branch)
+              value = trace_expression(branch.value, scope)
+              trace_after(value, trace_switch(branch, value.value, scope))
+            block(expressions)
+              expressions.iter().fold(trace_value(nothing.to_dynamic()), \ previous: TraceResult, child: Expr ->
+                trace_after(previous, trace_expression(child, scope)))
+            expected(expected) trace_expression(expected.value, scope)
+            functions(group) trace_expression(group.body, trace_functions(group, scope))
+            op(operation)
+              operands = trace_values(operation.args, scope)
+              values = operands.values.iter().map(\ value: Dynamic -> Expr.value(value)).to_list()
+              TraceResult(value = trace_leaf(Expr.op(OpExpr(op = operation.op, args = values))), calls = operands.calls)
+            list(element) trace_value(trace_leaf(Expr.list(element)))
+            type(type) trace_value(type.to_dynamic())
+            to_static(cast)
+              value = trace_expression(cast.value, scope)
+              trace_after(value, trace_value(trace_leaf(Expr.to_static(TypedUnaryExpr(
+                type = cast.type, value = Expr.value(value.value)))))))
+
+        trace_call(function: Dynamic, arguments: List[Dynamic]) TraceResult =
+          reflected = function.kind() %(function(reflected) reflected default unreachable())
+          name = reflected_function_name(reflected)
+          value = trace_run(function, arguments)
+          infix = arguments.length() == 2 and name.bytes().iter().all(
+            \ byte: Byte -> source_operator_char(byte.to_int()))
+          expression = if infix
+            format(arguments.get(0)) + " " + name + " " + format(arguments.get(1))
+            name + "(" + arguments.iter().map(\ argument: Dynamic -> format(argument)).join(", ") + ")"
+          label = expression + " = " + format(value)
+          call = TraceCall(name, expression, label, drawing = none[TraceLabel](),
+            pending = some(TraceInvocation(function = reflected, arguments)), expanded = false, children = list[TraceCall]())
+          TraceResult(value, calls = list(call))
+
+      text
+        Each expanded branch has a guide that spans all its visible descendants.
+        Collapsing a branch keeps the calls already discovered under it.
+      code
+        trace_guide_color = color("#a2aaba")
+      code
+        TraceHit = struct(path: List[Int], bounds: Rectangle)
+        TraceLayout = struct(commands: List[DrawCommand], width: Float, bottom: Float, hits: List[TraceHit])
+        TraceState = struct(calls: List[TraceCall], drawing: Drawing, hits: List[TraceHit],
+          width: Float, message: Maybe[String])
+
+        trace_indent(depth: Int) Float = depth.to_float() * 12.0
+
+        trace_layout_calls(calls: List[TraceCall], width: Float, depth: Int) List[TraceCall] =
+          available = max(1.0, width - trace_indent(depth) - 4.0)
+          calls.iter().map(\ call: TraceCall ->
+            cached = call.drawing.flat_map(\ label: TraceLabel ->
+              if label.width == available some(label) none[TraceLabel]())
+            drawing = cached or TraceLabel(width = available, drawing = trace_label(call.label, available))
+            children = if call.expanded trace_layout_calls(call.children, width, depth + 1) call.children
+            TraceCall(name = call.name, expression = call.expression, label = call.label, drawing = some(drawing),
+              pending = call.pending, expanded = call.expanded, children)).to_list()
+
+        trace_draw_rows(calls: List[TraceCall], path: List[Int], layout: TraceLayout) TraceLayout =
+          depth = path.length()
+          x = trace_indent(depth)
+          calls.iter().indexed().fold(layout, \ layout: TraceLayout, item: Indexed[TraceCall] ->
+            call = item.item
+            y = layout.bottom
+            drawing = call.drawing.unwrap().drawing
+            extent = size(drawing.size.width + 4.0, drawing.size.height + 3.0)
+            label = draw_translated(x + 2.0, y + 1.0, drawing.draw)
+            row = if depth == 0 label
+              draw_all(list(draw_translated(x - 8.0, y + 7.0,
+                draw_colored_rect(size(7.0, 1.0), trace_guide_color)), label))
+            target = path.push(item.index)
+            hits = if do(call.pending is some) or call.children.is_not_empty()
+              layout.hits.push(TraceHit(path = target, bounds = rectangle(position(x, y), extent))) layout.hits
+            next = TraceLayout(commands = layout.commands.push(row), width = max(layout.width, x + extent.width),
+              bottom = y + extent.height, hits)
+            if call.expanded and call.children.is_not_empty()
+              do(
+                branch = trace_draw_rows(call.children, target, next)
+                top = next.bottom - 1.0
+                guide = draw_translated(x + 4.0, top,
+                  draw_colored_rect(size(1.0, branch.bottom - top), trace_guide_color))
+                TraceLayout(commands = branch.commands.push(guide), width = branch.width,
+                  bottom = branch.bottom, hits = branch.hits))
+              next)
+
+        trace_state(calls: List[TraceCall], width: Float) TraceState =
+          prepared = trace_layout_calls(calls, width, 0)
+          layout = trace_draw_rows(prepared, list[Int](), TraceLayout(
+            commands = list[DrawCommand](), width = 0.0, bottom = 0.0, hits = list[TraceHit]()))
+          TraceState(calls = prepared, width, message = none[String](), hits = layout.hits,
+            drawing = Drawing(draw = draw_all(layout.commands), size = size(layout.width, layout.bottom)))
+
+        trace_with_children(call: TraceCall, pending: Maybe[TraceInvocation], expanded: Bool,
+          children: List[TraceCall]) TraceCall =
+          TraceCall(name = call.name, expression = call.expression, label = call.label, drawing = call.drawing,
+            pending, expanded, children)
+
+        trace_restore(calls: List[TraceCall], previous: List[TraceCall]) List[TraceCall] =
+          if previous.is_empty() calls
+            calls.iter().fold(tuple(list[TraceCall](), previous),
+              \ state: Tuple2[List[TraceCall], List[TraceCall]], call: TraceCall ->
+                candidates = state.b.iter().indexed()
+                exact = candidates.filter(\ item: Indexed[TraceCall] -> item.item.expression == call.expression).get_maybe(0)
+                match = if exact is some exact
+                  candidates.filter(\ item: Indexed[TraceCall] -> item.item.name == call.name).get_maybe(0)
+                match %(
+                  none tuple(state.a.push(call), state.b)
+                  some(old)
+                    children = old.item.children
+                    restored = if old.item.expanded trace_open(call, children)
+                      trace_with_children(call, call.pending, false, children)
+                    tuple(state.a.push(restored), state.b.remove(old.index..do(old.index + 1))))).a
+
+        trace_open(call: TraceCall, previous: List[TraceCall]) TraceCall =
+          call.pending %(
+            some(invocation)
+              result = trace_body(invocation.function, invocation.arguments)
+              children = trace_restore(result.calls, previous)
+              trace_with_children(call, none[TraceInvocation](), children.is_not_empty(), children)
+            none trace_with_children(call, none[TraceInvocation](), call.children.is_not_empty(), call.children))
+
+        trace_toggle(calls: List[TraceCall], path: List[Int], depth: Int) List[TraceCall] =
+          index = path.get(depth)
+          call = calls.get(index)
+          updated = if do(depth + 1) < path.length()
+            trace_with_children(call, call.pending, call.expanded, trace_toggle(call.children, path, depth + 1))
+            if call.expanded trace_with_children(call, call.pending, false, call.children)
+              trace_open(call, call.children)
+          calls.set(index, updated)
+
+        trace_click(state: TraceState, point: Position) TraceState =
+          state.hits.iter().filter(\ hit: TraceHit -> hit.bounds.contains(point)).get_maybe(0) %(
+            some(hit) trace_state(trace_toggle(state.calls, hit.path, 0), state.width)
+            none state)
+
+        trace_message(calls: List[TraceCall], message: String, width: Float) TraceState =
+          TraceState(calls, width, message = some(message), drawing = trace_label(message, width), hits = list[TraceHit]())
+
+        trace_resize(state: TraceState, width: Float) TraceState =
+          state.message %(
+            some(message) trace_message(state.calls, message, width)
+            none trace_state(state.calls, width))
+
+        trace_update(state: TraceState, value: Dynamic) TraceState =
+          if not(value.dynamic_type().info() is function)
+            trace_message(state.calls, "Tracer expects a zero-argument function.", state.width)
+            trace_update_function(state, value)
+
+        trace_update_function(state: TraceState, value: Dynamic) TraceState =
+          value.kind() %(
+            function(function)
+              if function.arguments().is_not_empty() trace_message(state.calls, "Tracer expects a zero-argument function.", state.width)
+                do(
+                  result = trace_body(function, list[Dynamic]())
+                  if result.calls.is_empty()
+                    trace_message(list[TraceCall](), format(result.value), state.width)
+                    trace_state(trace_restore(result.calls, state.calls), state.width))
+            default trace_message(state.calls, "Tracer expects a zero-argument function.", state.width))
+      code
+        trace = Tool[TraceState](
+          create = \ width: Float -> trace_state(list[TraceCall](), width),
+          update = \ state: TraceState, value: Dynamic -> trace_update(state, value),
+          render = \ state: TraceState -> state.drawing,
+          mouse_click = \ state: TraceState, point: Position -> trace_click(state, point),
+          resize = \ state: TraceState, width: Float -> trace_resize(state, width))
+    code
+      fib(n: Int) Int =
+        if n <= 1
+          1
+          fib(n - 2) + fib(n - 1)
+    tool
+      tool
+        trace
+      input
+        \ -> text("hi")
+    eval
+      text("hi").render()
   chapter Live examples
     text
       This is an example.
@@ -6536,19 +7204,13 @@ chapter Orchard
     text
       - add maps to the standard library
     text
-      - reflect on struct, enum
-    text
-      - (flamegraph-like) tracer
-    text
-      - cells with custom, interactive tools
-    text
       - clean up standard library
     text
       - add more comments / documentation / eval cells to bootstrapping pipeline
     text
       - sort struct fields and enum variants?
     text
-      - type env maps so that equals(T, T) doesn't leak that
+      - sort type env maps so that equals(T, T) doesn't leak that
     text
       - mutable value cells / global variables in the notebook that can be
       edited by tools

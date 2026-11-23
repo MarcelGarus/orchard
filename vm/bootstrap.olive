@@ -3320,7 +3320,9 @@ yam-abi-layouts
    (# (# "title" "String") (# "children" "List[Cell]")))
   (yam-abi-layout "Cell" "enum" 0
    (# (# "text" "String") (# "code" "String") (# "chapter" "Chapter")
-    (# "eval" "String")))
+    (# "eval" "String") (# "tool" "ToolCell")))
+  (yam-abi-layout "ToolCell" "struct" 0
+   (# (# "tool" "String") (# "input" "String")))
   (yam-abi-layout "Color" "struct" 0
    (# (# "r" "Byte") (# "g" "Byte") (# "b" "Byte")))
   (yam-abi-layout "Position" "struct" 0 (# (# "x" "Float") (# "y" "Float")))
@@ -4222,14 +4224,6 @@ yam-function-group-closure (\ (package slot)
  (also (yam-use-fuel)
   (# (. slot (. 0 package)) (yam-array-concat (# package) (. 1 package)))))
 
-yam-function-group-values (\ (bindings package index captures)
- (also (yam-use-fuel)
-  (if (= index (size bindings)) captures
-   (: p (. index bindings)
-    (rec bindings package (+ index 1)
-     (yam-array-append captures
-      (# (. 0 p) (# (. 1 p) (yam-function-group-closure package (. 2 p))))))))))
-
 yam-runtime-capture-parameters (\ (outer index parameters)
  (also (yam-use-fuel)
   (if (= index (size outer)) parameters
@@ -4501,25 +4495,26 @@ yam-runtime-check-primitive-body (\ (e env level path group)
 
 # "Reading code substitutes values, not function bodies. Captured lexical
    names become Dynamic constants. A private top-level reference becomes a
-   function value sharing the original raw group; asking that value for its
-   code performs another shallow conversion. Names bound inside the returned
-   expression remain names, including the parameters of nested lambdas."
+   function value sharing the original raw group. Resolve only references
+   this body uses. Asking for a callee's code performs another shallow
+   conversion. Names bound inside the returned expression remain names,
+   including the parameters of nested lambdas."
 
 yam-runtime-reflect-many-body
- (\ (values captures group-values bound index group)
+ (\ (values closure-scope group-values bound index group)
   (also (yam-use-fuel)
    (if (= index (size values)) (#)
     (yam-array-concat
      (#
-      (yam-runtime-reflect-expression (. index values) captures group-values
+      (yam-runtime-reflect-expression (. index values) closure-scope group-values
        bound group))
-     (yam-runtime-reflect-many values captures group-values bound (+ index 1)
+     (yam-runtime-reflect-many values closure-scope group-values bound (+ index 1)
       group)))))
 
-yam-runtime-reflect-function-body (\ (f captures group-values bound group)
+yam-runtime-reflect-function-body (\ (f closure-scope group-values bound group)
  (also (yam-use-fuel)
   (# (. 0 f)
-   (yam-runtime-reflect-expression (. 1 f) captures group-values
+   (yam-runtime-reflect-expression (. 1 f) closure-scope group-values
     (yam-function-bound-names (. 0 f) 0 bound)
     group))))
 
@@ -4530,20 +4525,20 @@ yam-runtime-reflect-binding-names (\ (bindings index bound)
  ))
 
 yam-runtime-reflect-bindings-body
- (\ (bindings captures group-values bound index group)
+ (\ (bindings closure-scope group-values bound index group)
   (also (yam-use-fuel)
    (if (= index (size bindings)) (#)
     (: binding (. index bindings)
      (: value
       (# (. 0 binding) (. 1 binding)
-       (yam-runtime-reflect-function (. 2 binding) captures group-values bound
+       (yam-runtime-reflect-function (. 2 binding) closure-scope group-values bound
         group))
       (yam-array-concat (# value)
-       (yam-runtime-reflect-bindings bindings captures group-values bound
+       (yam-runtime-reflect-bindings bindings closure-scope group-values bound
         (+ index 1)
         group)))))))
 
-yam-runtime-reflect-cases (\ (cases captures group-values bound index group)
+yam-runtime-reflect-cases (\ (cases closure-scope group-values bound index group)
  (also (yam-use-fuel)
   (if (= index (size cases)) (#)
    (: arm (. index cases)
@@ -4552,12 +4547,23 @@ yam-runtime-reflect-cases (\ (cases captures group-values bound index group)
       (yam-array-append bound (. 1 (. 1 arm)))
       bound)
      (: body
-      (yam-runtime-reflect-expression (. 2 arm) captures group-values scope
+      (yam-runtime-reflect-expression (. 2 arm) closure-scope group-values scope
        group)
       (yam-array-concat (# (# (. 0 arm) (. 1 arm) body))
-       (rec cases captures group-values bound (+ index 1) group))))))))
+       (rec cases closure-scope group-values bound (+ index 1) group))))))))
 
-yam-runtime-reflect-expression-body (\ (e captures group-values bound group)
+yam-runtime-reflect-name (\ (expression name scope)
+ (: captures (. 0 scope)
+  (: captured (yam-array-find-entry captures name 0)
+   (if (>= captured 0) (# "value" (. 1 (. captured captures)))
+    (: bindings (. 1 scope)
+     (: index (yam-array-find-entry bindings name 0)
+      (if (< index 0) expression
+       (: binding (. index bindings)
+        (# "value" (# (. 1 binding)
+          (yam-function-group-closure (. 2 scope) (. 2 binding))))))))))))
+
+yam-runtime-reflect-expression-body (\ (e closure-scope group-values bound group)
  (: k (yam-runtime-tag e group)
   (: p (. 1 e)
    (cond (yam-equal? k "$function")
@@ -4565,72 +4571,71 @@ yam-runtime-reflect-expression-body (\ (e captures group-values bound group)
     (yam-equal? k "value")
     e (yam-equal? k "name")
     (if (yam-array-has? bound (. 0 p)) e
-     (: entry (yam-array-find-entry captures (. 0 p) 0)
-      (if (< entry 0) e (# "value" (. 1 (. entry captures))))))
+     (yam-runtime-reflect-name e (. 0 p) closure-scope))
     (yam-equal? k "binding")
     (# k
      (# (. 0 p)
-      (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
-      (yam-runtime-reflect-expression (. 2 p) captures group-values
+      (yam-runtime-reflect-expression (. 1 p) closure-scope group-values bound group)
+      (yam-runtime-reflect-expression (. 2 p) closure-scope group-values
        (yam-array-append bound (. 0 p))
        group)))
     (yam-equal? k "if_")
-    (# k (yam-runtime-reflect-many p captures group-values bound 0 group))
+    (# k (yam-runtime-reflect-many p closure-scope group-values bound 0 group))
     (yam-equal? k "function")
-    (# k (yam-runtime-reflect-function p captures group-values bound group))
+    (# k (yam-runtime-reflect-function p closure-scope group-values bound group))
     (yam-equal? k "call")
     (# k
      (#
-      (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
-      (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
+      (yam-runtime-reflect-expression (. 0 p) closure-scope group-values bound group)
+      (yam-runtime-reflect-many (. 1 p) closure-scope group-values bound 0 group)))
     (yam-equal? k "struct")
     (# k
      (# (. 0 p)
-      (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
+      (yam-runtime-reflect-many (. 1 p) closure-scope group-values bound 0 group)))
     (yam-equal? k "enum")
     (# k
      (# (. 0 p) (. 1 p)
-      (yam-runtime-reflect-expression (. 2 p) captures group-values bound group)
+      (yam-runtime-reflect-expression (. 2 p) closure-scope group-values bound group)
      ))
     (yam-equal? k "field")
     (# k
      (#
-      (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
+      (yam-runtime-reflect-expression (. 0 p) closure-scope group-values bound group)
       (. 1 p)))
     (yam-equal? k "switch")
     (# k
      (#
-      (yam-runtime-reflect-expression (. 0 p) captures group-values bound group)
-      (yam-runtime-reflect-cases (. 1 p) captures group-values bound 0 group)
+      (yam-runtime-reflect-expression (. 0 p) closure-scope group-values bound group)
+      (yam-runtime-reflect-cases (. 1 p) closure-scope group-values bound 0 group)
       (if (yam-equal? (yam-runtime-tag (. 2 p) group) "some")
        (# "some"
-        (yam-runtime-reflect-expression (. 1 (. 2 p)) captures group-values
+        (yam-runtime-reflect-expression (. 1 (. 2 p)) closure-scope group-values
          bound group))
        (. 2 p))))
     (yam-equal? k "block")
-    (# k (yam-runtime-reflect-many p captures group-values bound 0 group))
+    (# k (yam-runtime-reflect-many p closure-scope group-values bound 0 group))
     (yam-equal? k "expected")
     (# k
      (# (. 0 p)
-      (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
+      (yam-runtime-reflect-expression (. 1 p) closure-scope group-values bound group)
      ))
     (yam-equal? k "functions")
     (: scope (yam-runtime-reflect-binding-names (. 0 p) 0 bound)
      (# k
       (#
-       (yam-runtime-reflect-bindings (. 0 p) captures group-values scope 0
+       (yam-runtime-reflect-bindings (. 0 p) closure-scope group-values scope 0
         group)
-       (yam-runtime-reflect-expression (. 1 p) captures group-values scope
+       (yam-runtime-reflect-expression (. 1 p) closure-scope group-values scope
         group))))
     (yam-equal? k "op")
     (# k
      (# (. 0 p)
-      (yam-runtime-reflect-many (. 1 p) captures group-values bound 0 group)))
+      (yam-runtime-reflect-many (. 1 p) closure-scope group-values bound 0 group)))
     (yam-equal? k "list")
     e (yam-equal? k "type") e (yam-equal? k "to_static")
     (# k
      (# (. 0 p)
-      (yam-runtime-reflect-expression (. 1 p) captures group-values bound group)
+      (yam-runtime-reflect-expression (. 1 p) closure-scope group-values bound group)
      ))
     true (yam-runtime-fail "Unknown expression while reading function code")))))
 
@@ -5686,10 +5691,11 @@ yam-function-code (\ (function group)
     (if (= (. 5 raw) (- 0 1)) values
      (if (= (. 7 raw) 0) (. (. 5 raw) values) (#)))
     (: captures (yam-function-capture-values raw values 0 (#))
-     (: scope (yam-function-group-values (. 6 raw) (. 0 values) 0 captures)
-      (yam-runtime-reflect-expression (. 3 raw) scope group-values
-       (yam-function-bound-names (. 2 raw) 0 (#))
-       group)))))))
+     (: bindings (. 6 raw)
+      (: scope (# captures bindings (if (= (size bindings) 0) (#) (. 0 values)))
+       (yam-runtime-reflect-expression (. 3 raw) scope group-values
+        (yam-function-bound-names (. 2 raw) 0 (#))
+        group))))))))
 
 yam-code-parameter-values (\ (names index)
  (if (= index (size names)) nil
