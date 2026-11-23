@@ -5735,6 +5735,80 @@ chapter Orchard
         render(s: Scroll, content: DrawCommand) DrawCommand =
           draw_clipped(s.viewport,
             draw_translated(s.offset.negate(), content))
+    chapter Expandable trees
+      text
+        Lay out labels, branch guides, and click targets for the visible
+        rows of an expandable tree.
+      code
+        tree_glyphs =
+          ink = color("#26314a")
+          text_glyphs.push(fallback_glyph).iter().map(\ glyph: Glyph -> draw_glyph(glyph, ink)).to_list()
+      code
+        tree_label(value: String, width: Float) Drawing =
+          chars = value.chars()
+          layout = layout_text(chars, width)
+          visible = chars.iter().filter(\ character: Char -> character.codepoint != 10)
+          commands = zip(visible, layout.glyphs.iter()).map(\ pair: Tuple2[Char, PositionedGlyph] ->
+            codepoint = pair.a.codepoint
+            index = if codepoint >= 32 and codepoint <= 126 codepoint - 32 tree_glyphs.length() - 1
+            pos = pair.b.position
+            draw_translated(pos.x, pos.y, tree_glyphs.get(index))).to_list()
+          # Trailing spaces can extend a wrapped line past its visible glyphs.
+          measured = if layout.size.width <= width layout.size.width
+            layout.glyphs.iter().fold(0.0, \ extent: Float, item: PositionedGlyph ->
+              if item.glyph.paths.is_empty() extent max(extent, item.position.x + item.glyph.width))
+          Drawing(draw = draw_all(commands), size = size(measured, layout.size.height))
+
+      code
+        tree_guide_color = color("#a2aaba")
+      code
+        TreeLabel = struct(width: Float, drawing: Drawing)
+        TreeHit = struct(path: List[Int], bounds: Rectangle)
+        TreeLayout = struct(commands: List[DrawCommand], width: Float, bottom: Float, hits: List[TreeHit])
+        TreeDrawing = struct(drawing: Drawing, hits: List[TreeHit])
+
+        tree_indent(depth: Int) Float = depth.to_float() * 12.0
+
+        tree_label_width(width: Float, depth: Int) Float =
+          max(1.0, width - tree_indent(depth) - 4.0)
+
+        tree_cached_label(text: String, width: Float, previous: Maybe[TreeLabel]) TreeLabel =
+          cached = previous.flat_map(\ label: TreeLabel ->
+            if label.width == width some(label) none[TreeLabel]())
+          cached or TreeLabel(width, drawing = tree_label(text, width))
+
+        empty_tree_layout() TreeLayout =
+          TreeLayout(commands = list[DrawCommand](), width = 0.0, bottom = 0.0, hits = list[TreeHit]())
+
+        tree_append_row(layout: TreeLayout, path: List[Int], drawing: Drawing, clickable: Bool) TreeLayout =
+          depth = path.length() - 1
+          x = tree_indent(depth)
+          y = layout.bottom
+          extent = size(drawing.size.width + 4.0, drawing.size.height + 3.0)
+          label = draw_translated(x + 2.0, y + 1.0, drawing.draw)
+          row = if depth == 0 label
+            draw_all(list(draw_translated(x - 8.0, y + 7.0,
+              draw_colored_rect(size(7.0, 1.0), tree_guide_color)), label))
+          hits = if clickable
+            layout.hits.push(TreeHit(path, bounds = rectangle(position(x, y), extent))) layout.hits
+          TreeLayout(commands = layout.commands.push(row), width = max(layout.width, x + extent.width),
+            bottom = y + extent.height, hits)
+
+        tree_finish_branch(layout: TreeLayout, path: List[Int], row_bottom: Float) TreeLayout =
+          x = tree_indent(path.length() - 1)
+          top = row_bottom - 1.0
+          guide = draw_translated(x + 4.0, top,
+            draw_colored_rect(size(1.0, layout.bottom - top), tree_guide_color))
+          TreeLayout(commands = layout.commands.push(guide), width = layout.width,
+            bottom = layout.bottom, hits = layout.hits)
+
+        tree_drawing(layout: TreeLayout) TreeDrawing =
+          TreeDrawing(drawing = Drawing(draw = draw_all(layout.commands), size = size(layout.width, layout.bottom)),
+            hits = layout.hits)
+
+        tree_pick(hits: List[TreeHit], point: Position) Maybe[List[Int]] =
+          hits.iter().filter(\ hit: TreeHit -> hit.bounds.contains(point)).get_maybe(0)
+            .map(\ hit: TreeHit -> hit.path)
   chapter Path Editor
     text
       A small canvas experiment using plain drawing and event-handling
@@ -6881,29 +6955,8 @@ chapter Orchard
         tracks arguments and local bindings, and uses the verifier to construct
         typed values and closures from their already-evaluated inputs.
       code
-        trace_glyphs =
-          ink = color("#26314a")
-          text_glyphs.push(fallback_glyph).iter().map(\ glyph: Glyph -> draw_glyph(glyph, ink)).to_list()
-      code
-        trace_label(value: String, width: Float) Drawing =
-          chars = value.chars()
-          layout = layout_text(chars, width)
-          visible = chars.iter().filter(\ character: Char -> character.codepoint != 10)
-          commands = zip(visible, layout.glyphs.iter()).map(\ pair: Tuple2[Char, PositionedGlyph] ->
-            codepoint = pair.a.codepoint
-            index = if codepoint >= 32 and codepoint <= 126 codepoint - 32 trace_glyphs.length() - 1
-            pos = pair.b.position
-            draw_translated(pos.x, pos.y, trace_glyphs.get(index))).to_list()
-          # Trailing spaces can extend a wrapped line past its visible glyphs.
-          measured = if layout.size.width <= width layout.size.width
-            layout.glyphs.iter().fold(0.0, \ extent: Float, item: PositionedGlyph ->
-              if item.glyph.paths.is_empty() extent max(extent, item.position.x + item.glyph.width))
-          Drawing(draw = draw_all(commands), size = size(measured, layout.size.height))
-
-      code
         TraceInvocation = struct(function: DynamicFunction, arguments: List[Dynamic])
-        TraceLabel = struct(width: Float, drawing: Drawing)
-        TraceCall = struct(name: String, expression: String, label: String, drawing: Maybe[TraceLabel],
+        TraceCall = struct(name: String, expression: String, label: String, drawing: Maybe[TreeLabel],
           pending: Maybe[TraceInvocation], expanded: Bool, children: List[TraceCall])
         TraceResult = struct(value: Dynamic, calls: List[TraceCall])
         TraceValues = struct(values: List[Dynamic], calls: List[TraceCall])
@@ -7033,7 +7086,7 @@ chapter Orchard
             format(arguments.get(0)) + " " + name + " " + format(arguments.get(1))
             name + "(" + arguments.iter().map(\ argument: Dynamic -> format(argument)).join(", ") + ")"
           label = expression + " = " + format(value)
-          call = TraceCall(name, expression, label, drawing = none[TraceLabel](),
+          call = TraceCall(name, expression, label, drawing = none[TreeLabel](),
             pending = some(TraceInvocation(function = reflected, arguments)), expanded = false, children = list[TraceCall]())
           TraceResult(value, calls = list(call))
 
@@ -7041,58 +7094,31 @@ chapter Orchard
         Each expanded branch has a guide that spans all its visible descendants.
         Collapsing a branch keeps the calls already discovered under it.
       code
-        trace_guide_color = color("#a2aaba")
-      code
-        TraceHit = struct(path: List[Int], bounds: Rectangle)
-        TraceLayout = struct(commands: List[DrawCommand], width: Float, bottom: Float, hits: List[TraceHit])
-        TraceState = struct(calls: List[TraceCall], drawing: Drawing, hits: List[TraceHit],
+        TraceState = struct(calls: List[TraceCall], drawing: Drawing, hits: List[TreeHit],
           width: Float, message: Maybe[String])
 
-        trace_indent(depth: Int) Float = depth.to_float() * 12.0
-
         trace_layout_calls(calls: List[TraceCall], width: Float, depth: Int) List[TraceCall] =
-          available = max(1.0, width - trace_indent(depth) - 4.0)
+          available = tree_label_width(width, depth)
           calls.iter().map(\ call: TraceCall ->
-            cached = call.drawing.flat_map(\ label: TraceLabel ->
-              if label.width == available some(label) none[TraceLabel]())
-            drawing = cached or TraceLabel(width = available, drawing = trace_label(call.label, available))
+            drawing = tree_cached_label(call.label, available, call.drawing)
             children = if call.expanded trace_layout_calls(call.children, width, depth + 1) call.children
             TraceCall(name = call.name, expression = call.expression, label = call.label, drawing = some(drawing),
               pending = call.pending, expanded = call.expanded, children)).to_list()
 
-        trace_draw_rows(calls: List[TraceCall], path: List[Int], layout: TraceLayout) TraceLayout =
-          depth = path.length()
-          x = trace_indent(depth)
-          calls.iter().indexed().fold(layout, \ layout: TraceLayout, item: Indexed[TraceCall] ->
+        trace_draw_rows(calls: List[TraceCall], path: List[Int], layout: TreeLayout) TreeLayout =
+          calls.iter().indexed().fold(layout, \ layout: TreeLayout, item: Indexed[TraceCall] ->
             call = item.item
-            y = layout.bottom
-            drawing = call.drawing.unwrap().drawing
-            extent = size(drawing.size.width + 4.0, drawing.size.height + 3.0)
-            label = draw_translated(x + 2.0, y + 1.0, drawing.draw)
-            row = if depth == 0 label
-              draw_all(list(draw_translated(x - 8.0, y + 7.0,
-                draw_colored_rect(size(7.0, 1.0), trace_guide_color)), label))
             target = path.push(item.index)
-            hits = if do(call.pending is some) or call.children.is_not_empty()
-              layout.hits.push(TraceHit(path = target, bounds = rectangle(position(x, y), extent))) layout.hits
-            next = TraceLayout(commands = layout.commands.push(row), width = max(layout.width, x + extent.width),
-              bottom = y + extent.height, hits)
+            clickable = do(call.pending is some) or call.children.is_not_empty()
+            next = tree_append_row(layout, target, call.drawing.unwrap().drawing, clickable)
             if call.expanded and call.children.is_not_empty()
-              do(
-                branch = trace_draw_rows(call.children, target, next)
-                top = next.bottom - 1.0
-                guide = draw_translated(x + 4.0, top,
-                  draw_colored_rect(size(1.0, branch.bottom - top), trace_guide_color))
-                TraceLayout(commands = branch.commands.push(guide), width = branch.width,
-                  bottom = branch.bottom, hits = branch.hits))
+              tree_finish_branch(trace_draw_rows(call.children, target, next), target, next.bottom)
               next)
 
         trace_state(calls: List[TraceCall], width: Float) TraceState =
           prepared = trace_layout_calls(calls, width, 0)
-          layout = trace_draw_rows(prepared, list[Int](), TraceLayout(
-            commands = list[DrawCommand](), width = 0.0, bottom = 0.0, hits = list[TraceHit]()))
-          TraceState(calls = prepared, width, message = none[String](), hits = layout.hits,
-            drawing = Drawing(draw = draw_all(layout.commands), size = size(layout.width, layout.bottom)))
+          tree = tree_drawing(trace_draw_rows(prepared, list[Int](), empty_tree_layout()))
+          TraceState(calls = prepared, width, message = none[String](), hits = tree.hits, drawing = tree.drawing)
 
         trace_with_children(call: TraceCall, pending: Maybe[TraceInvocation], expanded: Bool,
           children: List[TraceCall]) TraceCall =
@@ -7133,12 +7159,12 @@ chapter Orchard
           calls.set(index, updated)
 
         trace_click(state: TraceState, point: Position) TraceState =
-          state.hits.iter().filter(\ hit: TraceHit -> hit.bounds.contains(point)).get_maybe(0) %(
-            some(hit) trace_state(trace_toggle(state.calls, hit.path, 0), state.width)
+          tree_pick(state.hits, point) %(
+            some(path) trace_state(trace_toggle(state.calls, path, 0), state.width)
             none state)
 
         trace_message(calls: List[TraceCall], message: String, width: Float) TraceState =
-          TraceState(calls, width, message = some(message), drawing = trace_label(message, width), hits = list[TraceHit]())
+          TraceState(calls, width, message = some(message), drawing = tree_label(message, width), hits = list[TreeHit]())
 
         trace_resize(state: TraceState, width: Float) TraceState =
           state.message %(
@@ -7179,6 +7205,138 @@ chapter Orchard
         \ -> text("hi")
     eval
       text("hi").render()
+  chapter Inspecting values
+    text
+      Use inspect to explore a value. Click a row to open or close it. Editing
+      the input keeps matching fields, list indices, and payloads expanded.
+    chapter Implementation
+      text
+        Read children only when their branch opens. A collapsed branch keeps
+        its previous children so their expanded paths can be restored later.
+      code
+        InspectKey = enum(root, field: String, index: Int, variant: String, boxed)
+        InspectShape = enum(leaf, fields, items, payload, boxed)
+        InspectNode = struct(key: InspectKey, shape: InspectShape, value: Dynamic, label: String,
+          drawing: Maybe[TreeLabel], expanded: Bool, loaded: Bool, children: List[InspectNode])
+        InspectState = struct(root: Maybe[InspectNode], width: Float, tree: TreeDrawing)
+
+        inspect_preview(value: Dynamic) Tuple2[String, InspectShape] =
+          type = value.dynamic_type()
+          type.info() %(
+            struct(record)
+              if record.fields.is_empty() tuple(format(value, 1), InspectShape.leaf)
+                tuple(type.name(), InspectShape.fields)
+            list tuple(type.name(), InspectShape.items)
+            enum
+              value.kind() %(
+                enum(tag)
+                  if tag.value.dynamic_type().name() == "Nothing"
+                    tuple(format(value, 1), InspectShape.leaf)
+                    tuple(type.name() + "." + tag.variant, InspectShape.payload)
+                default unreachable())
+            dynamic tuple("Dynamic", InspectShape.boxed)
+            default tuple(format(value, 1), InspectShape.leaf))
+
+        inspect_label(key: InspectKey, preview: String) String =
+          key %(
+            root preview
+            field(name) name + " = " + preview
+            index(index) index.format() + " = " + preview
+            variant preview
+            boxed "value = " + preview)
+
+        inspect_child(previous: List[InspectNode], key: InspectKey) Maybe[InspectNode] =
+          key %(
+            index(index) previous.get_maybe(index)
+            default previous.iter().filter(\ node: InspectNode -> equals(node.key, key)).get_maybe(0))
+
+        inspect_node(value: Dynamic, key: InspectKey, previous: Maybe[InspectNode]) InspectNode =
+          preview = inspect_preview(value)
+          label = inspect_label(key, preview.a)
+          old = previous.flat_map(\ node: InspectNode ->
+            if equals(node.shape, preview.b) some(node) none[InspectNode]())
+          drawing = old.flat_map(\ node: InspectNode ->
+            if node.label == label node.drawing none[TreeLabel]())
+          children = old.map(\ node: InspectNode -> node.children) or list[InspectNode]()
+          node = InspectNode(key, shape = preview.b, value, label, drawing,
+            expanded = false, loaded = false, children)
+          if do(preview.b is leaf) or not(old.map(\ previous: InspectNode -> previous.expanded) or false)
+            node inspect_open(node)
+
+        inspect_children(node: InspectNode) List[InspectNode] =
+          previous = node.children
+          node.value.kind() %(
+            struct(fields)
+              fields.iter().map(\ field: DynamicField ->
+                key = InspectKey.field(field.name)
+                inspect_node(field.value, key, inspect_child(previous, key))).to_list()
+            list(items)
+              items.iter().indexed().map(\ item: Indexed[Dynamic] ->
+                key = InspectKey.index(item.index)
+                inspect_node(item.item, key, inspect_child(previous, key))).to_list()
+            enum(tag)
+              key = InspectKey.variant(tag.variant)
+              list(inspect_node(tag.value, key, inspect_child(previous, key)))
+            dynamic(inner) list(inspect_node(inner, InspectKey.boxed, inspect_child(previous, InspectKey.boxed)))
+            default list[InspectNode]())
+
+        inspect_with_children(node: InspectNode, children: List[InspectNode], expanded: Bool) InspectNode =
+          InspectNode(key = node.key, shape = node.shape, value = node.value, label = node.label,
+            drawing = node.drawing, expanded, loaded = true, children)
+
+        inspect_open(node: InspectNode) InspectNode =
+          children = if node.loaded node.children inspect_children(node)
+          inspect_with_children(node, children, children.is_not_empty())
+
+        inspect_toggle(node: InspectNode, path: List[Int], depth: Int) InspectNode =
+          if depth == path.length()
+            if node.expanded inspect_with_children(node, node.children, false) inspect_open(node)
+            do(
+              index = path.get(depth)
+              child = inspect_toggle(node.children.get(index), path, depth + 1)
+              inspect_with_children(node, node.children.set(index, child), true))
+
+        inspect_layout_node(node: InspectNode, width: Float, depth: Int) InspectNode =
+          drawing = tree_cached_label(node.label, tree_label_width(width, depth), node.drawing)
+          children = if node.expanded node.children.iter().map(\ child: InspectNode ->
+            inspect_layout_node(child, width, depth + 1)).to_list() node.children
+          InspectNode(key = node.key, shape = node.shape, value = node.value, label = node.label,
+            drawing = some(drawing), expanded = node.expanded, loaded = node.loaded, children)
+
+        inspect_draw_row(node: InspectNode, path: List[Int], layout: TreeLayout) TreeLayout =
+          clickable = not(node.shape is leaf) and do(not(node.loaded) or node.children.is_not_empty())
+          next = tree_append_row(layout, path, node.drawing.unwrap().drawing, clickable)
+          if node.expanded
+            do(
+              branch = node.children.iter().indexed().fold(next,
+                \ layout: TreeLayout, item: Indexed[InspectNode] ->
+                  inspect_draw_row(item.item, path.push(item.index), layout))
+              tree_finish_branch(branch, path, next.bottom))
+            next
+
+        inspect_state(root: Maybe[InspectNode], width: Float) InspectState =
+          laid_out = root.map(\ node: InspectNode -> inspect_layout_node(node, width, 0))
+          empty = empty_tree_layout()
+          layout = laid_out %(some(node) inspect_draw_row(node, list(0), empty) none empty)
+          InspectState(root = laid_out, width, tree = tree_drawing(layout))
+
+        inspect_click(state: InspectState, point: Position) InspectState =
+          tree_pick(state.tree.hits, point) %(
+            some(path) inspect_state(some(inspect_toggle(state.root.unwrap(), path, 1)), state.width)
+            none state)
+      code
+        inspect = Tool[InspectState](
+          create = \ width: Float -> inspect_state(none[InspectNode](), width),
+          update = \ state: InspectState, value: Dynamic ->
+            inspect_state(some(inspect_node(value, InspectKey.root, state.root)), state.width),
+          render = \ state: InspectState -> state.tree.drawing,
+          mouse_click = \ state: InspectState, point: Position -> inspect_click(state, point),
+          resize = \ state: InspectState, width: Float -> inspect_state(state.root, width))
+    tool
+      tool
+        inspect
+      input
+        list(position(3.0, 8.0), position(5.0, 13.0))
   chapter Live examples
     text
       This is an example.
