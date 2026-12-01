@@ -7,7 +7,7 @@ const Graphics = @import("graphics.zig");
 const Self = @This();
 const Notebook = @import("notebook.zig");
 
-// App { render: fun(Size) DrawCommand, handle: fun(Event) AppResult }.
+// App { handle: fun(Event) AppResult, render: fun(Size) DrawCommand }.
 value: Obj,
 
 pub const Event = union(enum) {
@@ -51,8 +51,12 @@ fn float_object(heap: *Heap, value: f64) !Obj {
     return heap.new_leaf(&.{@bitCast(value)});
 }
 
-fn pair_object(heap: *Heap, x: f64, y: f64) !Obj {
-    return heap.new_inner(&.{ try float_object(heap, x), try float_object(heap, y) });
+fn pair_object(heap: *Heap, first: f64, second: f64) !Obj {
+    return heap.new_inner(&.{ try float_object(heap, first), try float_object(heap, second) });
+}
+
+fn size_object(heap: *Heap, size: Graphics.Size) !Obj {
+    return pair_object(heap, size.height, size.width);
 }
 
 fn bool_object(heap: *Heap, value: bool) !Obj {
@@ -61,12 +65,12 @@ fn bool_object(heap: *Heap, value: bool) !Obj {
 
 pub fn event_object(heap: *Heap, event: Event) !Obj {
     const payload = switch (event) {
-        .window_resized => |size| try pair_object(heap, size.width, size.height),
+        .window_resized => |size| try size_object(heap, size),
         .key_pressed => |key| try heap.new_inner(&.{
-            try heap.new_leaf(&.{@bitCast(@as(i64, key.keycode))}),
-            try bool_object(heap, key.control),
-            try bool_object(heap, key.shift),
             try bool_object(heap, key.alt),
+            try bool_object(heap, key.control),
+            try heap.new_leaf(&.{@bitCast(@as(i64, key.keycode))}),
+            try bool_object(heap, key.shift),
         }),
         .char_entered => |char| try heap.new_inner(&.{try heap.new_leaf(&.{char.codepoint})}),
         .mouse_pressed => |pos| try pair_object(heap, pos.x, pos.y),
@@ -75,15 +79,15 @@ pub fn event_object(heap: *Heap, event: Event) !Obj {
         .save_failed => |message| try heap.new_symbol(message),
         .mouse_moved => |pos| try pair_object(heap, pos.x, pos.y),
         .mouse_scrolled => |scroll| try heap.new_inner(&.{
-            try pair_object(heap, scroll.position.x, scroll.position.y),
             try pair_object(heap, scroll.delta.x, scroll.delta.y),
+            try pair_object(heap, scroll.position.x, scroll.position.y),
         }),
     };
     return heap.new_inner(&.{ try heap.new_symbol(@tagName(event)), payload });
 }
 
 pub fn handle(self: *Self, vm: anytype, event: Event) !Obj {
-    const result = try call(vm, self.value.child(1), try event_object(vm.heap, event));
+    const result = try call(vm, self.value.child(0), try event_object(vm.heap, event));
     if (!result.is_inner() or result.size() != 2 or !result.child(1).is_inner())
         return error.InvalidAppResult;
     self.value = result.child(0);
@@ -115,7 +119,7 @@ pub fn process_event(self: *Self, io: std.Io, allocator: std.mem.Allocator, vm: 
 }
 
 pub fn render(self: Self, vm: anytype, size: Graphics.Size) !Obj {
-    return call(vm, self.value.child(0), try pair_object(vm.heap, size.width, size.height));
+    return call(vm, self.value.child(1), try size_object(vm.heap, size));
 }
 
 pub fn run(io: std.Io, ally: std.mem.Allocator, vm: anytype, value: Obj, source_path: ?[]const u8) !void {

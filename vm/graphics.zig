@@ -36,9 +36,9 @@ fn position(value: Obj) Position {
 
 fn color(value: Obj) Color {
     return .{
-        .r = @intCast(value.child(0).word(0)),
+        .r = @intCast(value.child(2).word(0)),
         .g = @intCast(value.child(1).word(0)),
-        .b = @intCast(value.child(2).word(0)),
+        .b = @intCast(value.child(0).word(0)),
     };
 }
 
@@ -79,8 +79,8 @@ fn append_commands(ally: Ally, commands: *std.ArrayList(DrawCommand), value: Obj
     switch (tag) {
         .nothing => {},
         .fill_path => try commands.append(ally, .{ .fill_path = .{
-            .path = try path(ally, payload.child(0)),
-            .color = color(payload.child(1)),
+            .path = try path(ally, payload.child(1)),
+            .color = color(payload.child(0)),
         } }),
         .transform => {
             var children: std.ArrayList(DrawCommand) = .empty;

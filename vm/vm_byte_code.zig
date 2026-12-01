@@ -718,7 +718,8 @@ fn run(self: *Self, instructions: []const Instruction) !void {
                 ip = .{ .instructions = compiled.instructions, .index = 0 };
             },
             .start_sandbox => |sandbox| {
-                const limit: usize = @intCast(self.data_stack.pop_int());
+                const limit_word: u64 = @bitCast(self.data_stack.pop_int());
+                const limit = std.math.cast(usize, limit_word) orelse Vm.max_fuel;
                 const fuel_diff = if (self.fuel <= limit) 0 else self.fuel - limit;
                 self.fuel -= fuel_diff;
                 try self.sandbox_stack.append(self.ally, .{

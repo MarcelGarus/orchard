@@ -2241,7 +2241,7 @@ yam-specialize (\ (type substitutions)
    [alias, target] for aliases, and [kind] for primitives. A field is [name,
    type]. Resolving a type checks its arity, resolves aliases, and
    recursively resolves its arguments. The environment is [types, functions,
-   function_names, globals, runtime]. The first map gives each type name its
+   function_names, globals]. The first map gives each type name its
    declaration; the remaining fields will be used when checking expressions
    and declaration groups.
 
@@ -2252,10 +2252,9 @@ yam-types (\ (environment) (.0 environment))
 yam-functions (\ (environment) (.1 environment))
 yam-function-names (\ (environment) (.2 environment))
 yam-globals (\ (environment) (.3 environment))
-yam-runtime (\ (environment) (. 4 environment))
 
 yam-environment
- (\ (types functions names globals runtime) (# types functions names globals runtime))
+ (\ (types functions names globals) (# types functions names globals))
 
 yam-type-parameter-map (\ (names index result)
  (if (= index (size names)) result
@@ -2947,8 +2946,7 @@ yam-checker-group (# yam-check-body yam-check-sequence-body yam-check-many-body
    function signatures third, and only then check the function bodies. Global
    initializers come last and see earlier global values in reading order.
 
-   The environment also carries the runtime compiler group. Function names
-   index overload lists whose entries are stable positions in the function
+   Function names index overload lists whose entries are stable positions in the function
    array. Keeping these separate makes overload lookup local to one name."
 
 yam-array-append-steps (\ (array index value)
@@ -2971,44 +2969,9 @@ yam-array-set (\ (array index value)
 yam-primitive-kind (\ (name)
  (cond (str= name "Int") "int" (str= name "Float") "float" (str= name "Byte")
   "byte" (str= name "String") "string" (str= name "List") "list"
-  (or-3 (str= name "Type") (str= name "Dynamic") (str= name "DynamicFunction"))
+  (or (str= name "HeapObject")
+   (or-3 (str= name "Type") (str= name "Dynamic") (str= name "DynamicFunction")))
   "opaque" true (crash (# "Unknown builtin type" name))))
-
-yam-register-types (\ (environment definitions)
- (if (nil? definitions) environment
-  (: definition (.0 definitions)
-   (: kind (.0 definition)
-    (: types (yam-types environment)
-     (: updated
-      (cond (str= kind "builtin-type")
-       (: primitive (yam-primitive-kind (.1 definition))
-        (also
-         (assert
-          (= (yam-count-list (.2 definition) 0)
-           (if (str= primitive "list") 1 0))
-          (# "Wrong builtin arity" (.1 definition)))
-         (yam-map-put types (.1 definition) (# primitive))))
-       (or (str= kind "struct") (str= kind "enum"))
-       (yam-map-put types (.1 definition)
-        (# kind (flatten-to-inner (.2 definition))
-         (flatten-to-inner (.3 definition))))
-       (str= kind "alias")
-       (yam-map-put types (.1 definition) (# "alias" (.2 definition)))
-       true types)
-      (also
-       (assert
-        (if
-         (or-4 (str= kind "builtin-type") (str= kind "struct")
-          (str= kind "enum")
-          (str= kind "alias"))
-         (nil? (yam-map-entry types (.1 definition)))
-         true)
-        (# "Duplicate type" (.1 definition)))
-       (rec
-        (yam-environment updated (yam-functions environment)
-         (yam-function-names environment)
-         (yam-globals environment) (yam-runtime environment))
-        (.1 definitions)))))))))
 
 yam-validate-fields (\ (environment fields parameters names index)
  (if (= index (size fields)) nil
@@ -3088,7 +3051,7 @@ yam-register-functions (\ (environment definitions)
                (yam-array-append (yam-functions environment) function)
                (yam-map-put (yam-function-names environment) (.1 source)
                 (# (size (yam-functions environment)) indices))
-               (yam-globals environment) (yam-runtime environment))
+               (yam-globals environment))
               (.1 definitions)))))))))))
     (rec environment (.1 definitions))))))
 
@@ -3101,7 +3064,7 @@ yam-check-function-bodies (\ (environment index)
       (yam-context
        (yam-environment (yam-types environment) (yam-functions environment)
         (yam-function-names environment)
-        (yam-function-globals function) (yam-runtime environment))
+        (yam-function-globals function))
        (yam-bind-fields (yam-function-arguments function) 0 nil)
        (yam-type-parameter-map (yam-function-parameters function) 0 nil))
       (: checked
@@ -3116,7 +3079,7 @@ yam-check-function-bodies (\ (environment index)
          (yam-environment (yam-types environment)
           (yam-array-set (yam-functions environment) index replacement)
           (yam-function-names environment)
-          (yam-globals environment) (yam-runtime environment))
+          (yam-globals environment))
          (+ index 1))))))))))
 
 # "Runtime services are compiler functions too
@@ -3211,7 +3174,7 @@ yam-abi-fields (\ (fields index)
 yam-abi-layout (\ (name kind arity fields)
  (# name kind arity (flatten-to-inner (yam-abi-fields fields 0))))
 
-yam-abi-layouts
+yam-compiler-abi-layouts
  (# (yam-abi-layout "Int" "int" 0 (#)) (yam-abi-layout "Float" "float" 0 (#))
   (yam-abi-layout "Byte" "byte" 0 (#))
   (yam-abi-layout "String" "string" 0 (#))
@@ -3231,8 +3194,7 @@ yam-abi-layouts
   (yam-abi-layout "Nothing" "struct" 0 (#))
   (yam-abi-layout "Never" "enum" 0 (#))
   (yam-abi-layout "Maybe" "enum" 1 (# (# "some" "T") (# "none" "Nothing")))
-  (yam-abi-layout "Execution" "enum" 1
-   (# (# "returned" "T") (# "crashed" "Dynamic") (# "out_of_fuel" "Nothing")))
+  (yam-abi-layout "Result" "enum" 2 (# (# "ok" "T") (# "error" "E")))
   (yam-abi-layout "Range" "struct" 1 (# (# "start" "T") (# "end" "T")))
   (yam-abi-layout "Iter" "struct" 1 (# (# "next" "fun() Maybe[Next[T]]")))
   (yam-abi-layout "Next" "struct" 1 (# (# "item" "T") (# "rest" "Iter[T]")))
@@ -3274,6 +3236,9 @@ yam-abi-layouts
     (# "opaque" "Nothing")))
   (yam-abi-layout "Function" "struct" 0
    (# (# "arguments" "List[FieldType]") (# "body" "Expr")))
+  (yam-abi-layout "HeapObject" "opaque" 0 (#))
+  (yam-abi-layout "HeapObjectKind" "enum" 0
+   (# (# "leaf" "List[Int]") (# "inner" "List[HeapObject]")))
   (yam-abi-layout "OpExpr" "struct" 0 (# (# "op" "Op") (# "args" "List[Expr]")))
   (yam-abi-layout "Expr" "enum" 0
    (# (# "value" "Dynamic") (# "name" "FieldType") (# "binding" "BindingExpr")
@@ -3316,22 +3281,26 @@ yam-abi-layouts
    (# (# "type" "Type") (# "value" "Expr")))
   (yam-abi-layout "CaseExpr" "struct" 0
    (# (# "variant" "String") (# "binding" "Maybe[String]") (# "body" "Expr")))
-  (yam-abi-layout "Chapter" "struct" 0
-   (# (# "title" "String") (# "children" "List[Cell]")))
+ )
+
+# "Host records use alphabetical slots, matching the readers and writers
+   in notebook.zig, app.zig, and graphics.zig."
+yam-host-abi-layouts
+ (# (yam-abi-layout "Chapter" "struct" 0
+   (# (# "children" "List[Cell]") (# "title" "String")))
   (yam-abi-layout "Cell" "enum" 0
    (# (# "text" "String") (# "code" "String") (# "chapter" "Chapter")
     (# "eval" "String") (# "tool" "ToolCell")))
   (yam-abi-layout "ToolCell" "struct" 0
-   (# (# "tool" "String") (# "input" "String")))
+   (# (# "input" "String") (# "tool" "String")))
   (yam-abi-layout "Color" "struct" 0
-   (# (# "r" "Byte") (# "g" "Byte") (# "b" "Byte")))
+   (# (# "b" "Byte") (# "g" "Byte") (# "r" "Byte")))
   (yam-abi-layout "Position" "struct" 0 (# (# "x" "Float") (# "y" "Float")))
   (yam-abi-layout "Offset" "struct" 0 (# (# "x" "Float") (# "y" "Float")))
   (yam-abi-layout "Size" "struct" 0
-   (# (# "width" "Float") (# "height" "Float")))
+   (# (# "height" "Float") (# "width" "Float")))
   (yam-abi-layout "Rectangle" "struct" 0
-   (# (# "left" "Float") (# "top" "Float") (# "right" "Float")
-    (# "bottom" "Float")))
+   (# (# "bottom" "Float") (# "left" "Float") (# "right" "Float") (# "top" "Float")))
   (yam-abi-layout "TransformationMatrix" "struct" 0
    (# (# "a" "Float") (# "b" "Float") (# "c" "Float") (# "d" "Float")
     (# "e" "Float")
@@ -3343,7 +3312,7 @@ yam-abi-layouts
     (# "bezier_to" "BezierTo")))
   (yam-abi-layout "Path" "struct" 0 (# (# "segments" "List[PathSegment]")))
   (yam-abi-layout "FillPath" "struct" 0
-   (# (# "path" "Path") (# "color" "Color")))
+   (# (# "color" "Color") (# "path" "Path")))
   (yam-abi-layout "Transform" "struct" 0
    (# (# "by" "TransformationMatrix") (# "what" "DrawCommand")))
   (yam-abi-layout "Clip" "struct" 0
@@ -3356,11 +3325,10 @@ yam-abi-layouts
   (yam-abi-layout "Drawing" "struct" 0
    (# (# "draw" "DrawCommand") (# "size" "Size")))
   (yam-abi-layout "KeyPressed" "struct" 0
-   (# (# "keycode" "Int") (# "control" "Bool") (# "shift" "Bool")
-    (# "alt" "Bool")))
+   (# (# "alt" "Bool") (# "control" "Bool") (# "keycode" "Int") (# "shift" "Bool")))
   (yam-abi-layout "CharEntered" "struct" 0 (# (# "codepoint" "Int")))
   (yam-abi-layout "MouseScrolled" "struct" 0
-   (# (# "position" "Position") (# "delta" "Offset")))
+   (# (# "delta" "Offset") (# "position" "Position")))
   (yam-abi-layout "Event" "enum" 0
    (# (# "window_resized" "Size") (# "key_pressed" "KeyPressed")
     (# "char_entered" "CharEntered")
@@ -3375,8 +3343,123 @@ yam-abi-layouts
   (yam-abi-layout "AppResult" "struct" 0
    (# (# "app" "App") (# "commands" "List[AppCommand]")))
   (yam-abi-layout "App" "struct" 0
-   (# (# "render" "fun(Size) DrawCommand") (# "handle" "fun(Event) AppResult")))
+   (# (# "handle" "fun(Event) AppResult") (# "render" "fun(Size) DrawCommand")))
  )
+
+yam-abi-layouts (yam-array-concat yam-compiler-abi-layouts yam-host-abi-layouts)
+
+# "Records use name order. A few internal records read by Olive helpers
+   have their own fixed slot layout; reflection sorts those too."
+
+yam-name-before-at? (\ (a na b nb i)
+ (also (yam-use-fuel)
+  (cond (= i nb) false (= i na) true
+   true
+   (: x (str-get a i)
+    (: y (str-get b i)
+     (if (= x y) (rec a na b nb (+ i 1)) (< x y)))))))
+
+yam-name-before? (\ (a b)
+ (yam-name-before-at? a (yam-string-length a) b (yam-string-length b) 0))
+
+yam-merge-named-entries (\ (left right)
+ (also (yam-use-fuel)
+  (cond
+   (nil? left) right
+   (nil? right) left
+   (yam-name-before? (. 0 (. 0 right)) (. 0 (. 0 left)))
+   (# (. 0 right) (rec left (. 1 right)))
+   true (# (. 0 left) (rec (. 1 left) right)))))
+
+yam-sort-named-run (\ (entries count)
+ (also (yam-use-fuel)
+  (cond
+   (= count 0) (# nil entries)
+   (= count 1) (# (# (. 0 entries) nil) (. 1 entries))
+   true
+   (: half (/ count 2)
+    (: left (rec entries half)
+     (: right (rec (. 1 left) (- count half))
+      (# (yam-merge-named-entries (. 0 left) (. 0 right)) (. 1 right))))))))
+
+yam-sort-fields (\ (fields)
+ (if (<= (size fields) 1) fields
+  (flatten-to-inner (. 0 (yam-sort-named-run (array-to-list fields) (size fields))))))
+
+yam-abi-layout-map-at (\ (index layouts)
+ (if (= index (size yam-compiler-abi-layouts)) layouts
+  (: layout (. index yam-compiler-abi-layouts)
+   (rec (+ index 1) (yam-map-put layouts (. 0 layout) layout)))))
+
+yam-abi-layout-map (yam-abi-layout-map-at 0 nil)
+
+yam-type-base-chars (\ (name index)
+ (if (= index (* (size name) 8)) nil
+  (: byte (str-get name index)
+   (if (or (= byte 0) (= byte 91)) nil
+    (# byte (rec name (+ index 1)))))))
+
+# "Map from the order of one list of named fields to the order of another.
+   The lists are already checked to describe the same fields."
+yam-reorder-fields (\ (fields order values index)
+ (also (yam-use-fuel)
+  (if (= index (size order)) nil
+   (: slot (yam-array-find-entry fields (. 0 (. index order)) 0)
+    (# (. slot values) (rec fields order values (+ index 1)))))))
+
+yam-has-layout-fields? (\ (fields expected index)
+ (also (yam-use-fuel)
+  (cond (= index (size expected)) true
+   (< (yam-array-find-entry fields (. 0 (. index expected)) 0) 0) false
+   true (rec fields expected (+ index 1)))))
+
+yam-layout-fields (\ (name kind fields)
+ (if (str= kind "enum") (yam-sort-fields fields)
+  (: entry (yam-map-entry yam-abi-layout-map (chars-to-str (yam-type-base-chars name 0)))
+   (if (nil? entry) (yam-sort-fields fields)
+    (: layout (. 1 entry)
+     (: expected (. 3 layout)
+      (if (and (str= (. 1 layout) kind) (= (size expected) (size fields)))
+       (if (yam-has-layout-fields? fields expected 0)
+        (flatten-to-inner (yam-reorder-fields fields expected fields 0))
+        (yam-sort-fields fields))
+       (yam-sort-fields fields))))))))
+
+yam-register-types (\ (environment definitions)
+ (if (nil? definitions) environment
+  (: definition (.0 definitions)
+   (: kind (.0 definition)
+    (: types (yam-types environment)
+     (: updated
+      (cond (str= kind "builtin-type")
+       (: primitive (yam-primitive-kind (.1 definition))
+        (also
+         (assert
+          (= (yam-count-list (.2 definition) 0)
+           (if (str= primitive "list") 1 0))
+          (# "Wrong builtin arity" (.1 definition)))
+         (yam-map-put types (.1 definition) (# primitive))))
+       (or (str= kind "struct") (str= kind "enum"))
+       (yam-map-put types (.1 definition)
+        (# kind (flatten-to-inner (.2 definition))
+         (yam-layout-fields (.1 definition) kind (flatten-to-inner (.3 definition)))))
+       (str= kind "alias")
+       (yam-map-put types (.1 definition) (# "alias" (.2 definition)))
+       true types)
+      (also
+       (assert
+        (if
+         (or-4 (str= kind "builtin-type") (str= kind "struct")
+          (str= kind "enum")
+          (str= kind "alias"))
+         (nil? (yam-map-entry types (.1 definition)))
+         true)
+        (# "Duplicate type" (.1 definition)))
+       (rec
+        (yam-environment updated (yam-functions environment)
+         (yam-function-names environment)
+         (yam-globals environment))
+        (.1 definitions)))))))))
 
 # "The runtime group holds the mutually recursive operations on reflected
    types and expressions. Named entry functions below describe its slots.
@@ -3388,15 +3471,17 @@ yam-abi-layouts
 yam-primitive-type (\ (text)
  (. 1 (yam-read-type yam-parser-group (yam-lex-yam (str-to-chars text)) nil)))
 
+yam-abi-parameter-names (# "T" "E")
+
 yam-primitive-template (\ (layout)
  (: name (. 0 layout)
   (: kind (. 1 layout)
-   (# name (if (= (. 2 layout) 0) (#) (# "T"))
+   (# name (yam-array-range yam-abi-parameter-names 0 (. 2 layout))
     (#
      (cond (str= name "Type") "type" (str= name "Dynamic") "dynamic" true kind)
      (cond (str= name "List") (yam-named-type "T")
-      (or (str= kind "struct") (str= kind "enum"))
-      (. 3 layout)
+      (str= kind "struct") (. 3 layout)
+      (str= kind "enum") (yam-sort-fields (. 3 layout))
       true (#)))))))
 
 yam-primitive-templates-at (\ (index)
@@ -3564,8 +3649,8 @@ yam-runtime-expected-function
 yam-runtime-function-label
  (\ (args i label group) (yam-apply (. 64 group) (# args i label group)))
 
-yam-runtime-capture-bindings (\ (outer i env captures group)
- (yam-apply (. 65 group) (# outer i env captures group)))
+yam-runtime-capture-bindings (\ (outer i env captures offset package group)
+ (yam-apply (. 65 group) (# outer i env captures offset package group)))
 
 yam-runtime-bind-arguments (\ (args i env types names seen group)
  (yam-apply (. 66 group) (# args i env types names seen group)))
@@ -3774,9 +3859,55 @@ yam-runtime-never-body
 yam-runtime-boolean-body (\ (group)
  (also (yam-use-fuel)
   (#
-   (# (# "Nothing" (# "struct" (#)))
-    (# "Bool" (# "enum" (# (# "false" "Nothing") (# "true" "Nothing")))))
+   (# (# "Bool" (# "enum" (# (# "false" "Nothing") (# "true" "Nothing"))))
+    (# "Nothing" (# "struct" (#))))
    "Bool")))
+
+# "Keep internal child handles cheap. A Type leaving the compiler or
+   reflection gets a standalone table containing only its reachable entries."
+yam-type-private-key? (\ (key)
+ (if (nil? key) false (= (str-get key 0) 1)))
+
+yam-type-pending-keys (\ (members fields index pending)
+ (if (= index (size members)) pending
+  (: entry (. index members)
+   (rec members fields (+ index 1) (# (if fields (. 1 entry) entry) pending)))))
+
+yam-type-dependencies (\ (definition pending)
+ (: kind (. 0 definition)
+  (: payload (. 1 definition)
+   (cond
+    (str= kind "list") (# payload pending)
+    (or (str= kind "struct") (str= kind "enum"))
+    (yam-type-pending-keys payload true 0 pending)
+    (str= kind "function")
+    (yam-type-pending-keys (. 0 payload) false 0 (# (. 1 payload) pending))
+    true pending))))
+
+yam-type-reachable (\ (table pending seen entries private group)
+ (also (yam-use-fuel)
+  (if (nil? pending) (# entries private)
+   (: key (. 0 pending)
+    (if (not-nil? (yam-map-entry seen key))
+     (rec table (. 1 pending) seen entries private group)
+     (: definition (yam-runtime-lookup table key group)
+      (rec table (yam-type-dependencies definition (. 1 pending))
+       (yam-map-put seen key true) (# (# key definition) entries)
+       (or private (yam-type-private-key? key)) group)))))))
+
+yam-normalize-type (\ (type group)
+ (: table (. 0 type)
+  (: key (. 1 type)
+   (: definition (yam-runtime-definition type group)
+    (if (nil? (yam-type-dependencies definition nil))
+     (: name (yam-runtime-logical key group)
+      (# (# (# name definition)) name))
+     (: reachable (yam-type-reachable table (# key nil) nil nil false group)
+      (: entries (flatten-to-inner (. 0 reachable))
+       (if (. 1 reachable)
+        (: imported (yam-runtime-import-type (# entries key) (# (#) nil 0 true nil) 0 group)
+         (# (yam-sort-fields (flatten-to-inner (. 1 (. 1 imported)))) (. 0 imported)))
+        (# (yam-sort-fields entries) key)))))))))
 
 # "Comparing recursive types
 
@@ -3933,7 +4064,7 @@ yam-runtime-snapshot-body (\ (table key group)
    (yam-runtime-require (<= (size table) 20000) "Type snapshot is too large"
     group)
    (: normalized (yam-runtime-validate-definitions table 0 (#) (#) group)
-    (: t (# normalized key) (: _ (yam-runtime-definition t group) t))))))
+    (yam-normalize-type (# normalized key) group)))))
 
 yam-runtime-validate-definitions-body (\ (table i names normalized group)
  (also (yam-use-fuel)
@@ -3965,7 +4096,8 @@ yam-runtime-validate-definitions-body (\ (table i names normalized group)
                "Invalid primitive descriptor" group))
              (: definition
               (# k
-               (cond (= k "list") p (= k "struct") p (= k "enum") p
+               (cond (= k "list") p
+                (or (= k "struct") (= k "enum")) (yam-layout-fields name k p)
                 (= k "function")
                 p true (#)))
               (yam-runtime-validate-definitions table (+ i 1)
@@ -4035,8 +4167,9 @@ yam-runtime-import-put-body (\ (tree hash entry group)
    A generated function can mention types from several snapshots. Importing a
    type registers its destination key before importing its children, so
    recursive references resolve without constructing cyclic objects. The
-   index preserves distinct versions of the same nominal type; completed
-   entries form one table."
+   index preserves distinct versions of the same nominal type. Imports used
+   to normalize a standalone Type keep the logical name for the first
+   version of each type and assign private keys only to additional versions."
 
 yam-runtime-import-type-body (\ (t state level group)
  (also (yam-use-fuel)
@@ -4044,31 +4177,32 @@ yam-runtime-import-type-body (\ (t state level group)
    (: old (yam-runtime-import-find (. 0 state) t group)
     (if (> (size old) 0) (# (. 0 old) state)
      (: index (. 2 state)
-      (: key
-       (yam-string-concat (yam-runtime-chr 1 group)
-        (yam-string-concat (yam-runtime-num index group)
-         (yam-string-concat ":" (yam-runtime-logical (. 1 t) group))))
-       (: start
-        (# (yam-runtime-import-add (. 0 state) t key group) (. 1 state)
-         (+ index 1))
-        (: d (yam-runtime-definition t group)
-         (: k (. 0 d)
-          (: p (. 1 d)
-           (: imported
-            (cond (= k "list")
-             (yam-runtime-import-type (yam-runtime-child t p group) start
-              (+ level 1)
-              group)
-             (= k "struct")
-             (yam-runtime-import-fields t p 0 start (#) (+ level 1) group)
-             (= k "enum")
-             (yam-runtime-import-fields t p 0 start (#) (+ level 1) group)
-             (= k "function")
-             (yam-runtime-import-signature t p start (+ level 1) group)
-             true (# (#) start))
-            (: next (. 1 imported)
-             (: defs (# (# key (# k (. 0 imported))) (. 1 next))
-              (# key (# (. 0 next) defs (. 2 next)))))))))))))))))
+      (: canonical (. 3 state)
+       (: names (. 4 state)
+        (: name (yam-runtime-logical (. 1 t) group)
+         (: key
+          (if (if canonical (nil? (yam-map-entry names name)) false) name
+           (yam-string-concat (yam-runtime-chr 1 group)
+            (yam-string-concat (yam-runtime-num index group)
+             (yam-string-concat ":" name))))
+          (: start
+           (# (yam-runtime-import-add (. 0 state) t key group) (. 1 state)
+            (+ index 1) canonical (if canonical (yam-map-put names name true) names))
+           (: d (yam-runtime-definition t group)
+            (: k (. 0 d)
+             (: p (. 1 d)
+              (: imported
+               (cond (= k "list")
+                (yam-runtime-import-type (yam-runtime-child t p group) start (+ level 1) group)
+                (or (= k "struct") (= k "enum"))
+                (yam-runtime-import-fields t p 0 start (#) (+ level 1) group)
+                (= k "function")
+                (yam-runtime-import-signature t p start (+ level 1) group)
+                true (# (#) start))
+               (: next (. 1 imported)
+                (# key
+                 (# (. 0 next) (# (# key (# k (. 0 imported))) (. 1 next))
+                  (. 2 next) canonical (. 4 next)))))))))))))))))))
 
 yam-runtime-reverse-body (\ (values result group)
  (also (yam-use-fuel)
@@ -4109,7 +4243,7 @@ yam-runtime-import-signature-body (\ (t p state level group)
 yam-runtime-function-type-body (\ (args ret group)
  (also (yam-use-fuel)
   (: imported
-   (yam-runtime-import-arguments args 0 (# (#) (#) 0) (#) "fun(" group)
+   (yam-runtime-import-arguments args 0 (# (#) nil 0 false nil) (#) "fun(" group)
    (: result (yam-runtime-import-type ret (. 1 imported) 0 group)
     (: key
      (yam-string-concat (. 2 imported)
@@ -4186,25 +4320,28 @@ yam-runtime-check-arguments-body (\ (types t keys i group)
 
 # "Checking a function and capturing its environment
 
-   Arguments extend a fresh scope. Outer bindings are captured explicitly and
-   become reads from the resulting closure's capture object. The body
-   determines the return type. A recursive group supplies expected
-   signatures, which are checked fully before any function value from that
-   group can run."
+   Arguments extend a fresh scope. Used outer values occupy fixed slots in
+   the capture object. Constants are embedded in the body. A recursive group
+   supplies expected signatures, which are checked before its functions can
+   run."
 
 # "Functions retain their meaning as well as their executable code.
 
    A public function is [raw, captures]. The raw descriptor stores its
    debugging name, typed captures, typed parameters, semantic body, and VM
-   function. Three private fields describe where a shared function group
-   lives in the captures, the group's lexical bindings, and the offset of
-   ordinary captured values.
+   function. Private fields describe the shared group, its lexical bindings,
+   and the offset of the ordinary captures. The checked compiler embeds
+   constants as value nodes in the semantic body.
 
-   Native code uses compact numbered references into its immutable
-   raw-function group. Checked expression compilation instead uses named
-   lexical groups. Both are converted to ordinary function constants only
-   when code is requested. The public Expr never contains a pointer,
-   unchecked load, or opaque builtin."
+   The group layout is a slot index for a bootstrap lambda, -1 for a
+   bootstrap group member, -2 for a checked group member, and -3 for a
+   checked lambda.
+
+   Checked recursive functions share a capture object with their descriptors
+   in slot zero and their captured values in the remaining slots. A call
+   within that group loads a descriptor from the shared object. A call to a
+   closed earlier group embeds its executable and capture object directly.
+   Reflection reconstructs typed function values from this metadata."
 
 yam-function-bound-names (\ (parameters index names)
  (also (yam-use-fuel)
@@ -4221,16 +4358,94 @@ yam-function-capture-values (\ (raw values index captures)
       (# (. 0 p) (# (. 1 p) (. (+ (. 7 raw) index) values)))))))))
 
 yam-function-group-closure (\ (package slot)
- (also (yam-use-fuel)
-  (# (. slot (. 0 package)) (yam-array-concat (# package) (. 1 package)))))
+ (# (. slot (. 0 package)) package))
 
-yam-runtime-capture-parameters (\ (outer index parameters)
+yam-runtime-constant-binding? (\ (binding) (str= (. 0 (. 2 binding)) "object"))
+
+yam-runtime-capture-parameters (\ (outer index parameters group)
  (also (yam-use-fuel)
   (if (= index (size outer)) parameters
    (: p (. index outer)
     (rec outer (+ index 1)
-     (if (. 3 p) parameters (yam-array-append parameters (# (. 0 p) (. 1 p))))))
-  )))
+     (if (or (. 3 p) (yam-runtime-constant-binding? p)) parameters
+      (yam-array-append parameters (# (. 0 p) (yam-normalize-type (. 1 p) group))))
+     group)))))
+
+yam-runtime-capture-constants (\ (outer index group)
+ (also (yam-use-fuel)
+  (if (= index (size outer)) nil
+   (: p (. index outer)
+    (if (yam-runtime-constant-binding? p)
+     (# (# (. 0 p) (# (yam-normalize-type (. 1 p) group) (. 1 (. 2 p))))
+      (rec outer (+ index 1) group))
+     (rec outer (+ index 1) group))))))
+
+yam-runtime-reflect-binding-names (\ (bindings index bound)
+ (also (yam-use-fuel)
+  (if (= index (size bindings)) bound
+   (rec bindings (+ index 1) (yam-array-append bound (. 0 (. index bindings)))))
+ ))
+
+# "Free names are computed before allocating capture slots. Walk nested
+   bodies too, since a lambda can use an outer value only to capture it for
+   another lambda."
+yam-runtime-free-names (\ (mode expr bound seen i)
+ (also (yam-use-fuel)
+  (cond
+   (str= mode "many")
+   (if (= i (size expr)) seen
+    (rec "many" expr bound (rec "one" (. i expr) bound seen 0) (+ i 1)))
+   (str= mode "arms")
+   (if (= i (size expr)) seen
+    (: arm (. i expr)
+     (: binding (. 1 arm)
+      (: names (if (str= (. 0 binding) "some")
+        (yam-array-append bound (. 1 binding)) bound)
+       (rec "arms" expr bound (rec "one" (. 2 arm) names seen 0) (+ i 1))))))
+   (str= mode "bindings")
+   (if (= i (size expr)) seen
+    (: f (. 2 (. i expr))
+     (rec "bindings" expr bound
+      (rec "one" (. 1 f) (yam-function-bound-names (. 0 f) 0 bound) seen 0)
+      (+ i 1))))
+   true
+   (: k (. 0 expr)
+    (: p (. 1 expr)
+     (cond
+      (str= k "name")
+      (if (yam-array-has? bound (. 0 p)) seen (yam-map-put seen (. 0 p) true))
+      (str= k "binding")
+      (rec "one" (. 2 p) (yam-array-append bound (. 0 p))
+       (rec "one" (. 1 p) bound seen 0) 0)
+      (or (str= k "if_") (str= k "block")) (rec "many" p bound seen 0)
+      (str= k "function")
+      (rec "one" (. 1 p) (yam-function-bound-names (. 0 p) 0 bound) seen 0)
+      (str= k "call") (rec "many" (. 1 p) bound (rec "one" (. 0 p) bound seen 0) 0)
+      (or (str= k "struct") (str= k "op")) (rec "many" (. 1 p) bound seen 0)
+      (str= k "enum") (rec "one" (. 2 p) bound seen 0)
+      (str= k "field") (rec "one" (. 0 p) bound seen 0)
+      (or (str= k "expected") (str= k "to_static")) (rec "one" (. 1 p) bound seen 0)
+      (str= k "switch")
+      (: otherwise (. 2 p)
+       (: cases (rec "arms" (. 1 p) bound (rec "one" (. 0 p) bound seen 0) 0)
+        (if (str= (. 0 otherwise) "some") (rec "one" (. 1 otherwise) bound cases 0) cases)))
+      (str= k "functions")
+      (: names (yam-runtime-reflect-binding-names (. 0 p) 0 bound)
+       (rec "one" (. 1 p) names (rec "bindings" (. 0 p) names seen 0) 0))
+      true seen))))))
+
+yam-runtime-used-bindings-loop (\ (outer names index result)
+ (also (yam-use-fuel)
+  (if (< index 0) result
+   (: binding (. index outer)
+    (: name (. 0 binding)
+     (: entry (yam-map-entry names name)
+      (if (if (nil? entry) false (. 1 entry))
+       (rec outer (yam-map-put names name false) (- index 1) (# binding result))
+       (rec outer names (- index 1) result))))))))
+
+yam-runtime-used-bindings (\ (outer names)
+ (flatten-to-inner (yam-runtime-used-bindings-loop outer names (- (size outer) 1) nil)))
 
 yam-runtime-group-parameters (\ (outer index parameters)
  (also (yam-use-fuel)
@@ -4242,13 +4457,16 @@ yam-runtime-group-parameters (\ (outer index parameters)
 
 yam-runtime-captured-group (\ (outer)
  (also (yam-use-fuel)
-  (cond (nil? outer) (# "object" (#)) (. 3 (. 0 outer)) (. 4 (. 0 outer)) true
+  (cond (nil? outer) (#) (. 3 (. 0 outer)) (# (. 4 (. 0 outer))) true
    (rec (yam-array-range outer 1 (size outer))))))
 
+yam-runtime-group-descriptor (\ (package slot group)
+ (yam-runtime-load (yam-runtime-load package 0 group) slot group))
+
 yam-runtime-group-reference (\ (package slot group)
- (also (yam-use-fuel)
-  (# "call" (yam-runtime-obj yam-function-group-closure group)
-   (# package (yam-runtime-obj slot group)))))
+ (if (str= (. 0 package) "object")
+  (yam-runtime-obj (yam-function-group-closure (. 1 package) slot) group)
+  (yam-runtime-new (# (yam-runtime-group-descriptor package slot group) package) group)))
 
 yam-runtime-group-scope (\ (bindings index env package group)
  (also (yam-use-fuel)
@@ -4262,7 +4480,8 @@ yam-runtime-group-scope (\ (bindings index env package group)
         "Duplicate function binding" group)
        (: read (yam-runtime-group-reference package index group)
         (rec bindings (+ index 1)
-         (yam-array-append env (# name (. 1 binding) read true package index))
+         (yam-array-append env (# name (. 1 binding) read
+           (if (str= (. 0 package) "object") false true) package index))
          package group)))))))))
 
 yam-runtime-check-group-bodies (\ (bindings index scope level path raws group)
@@ -4272,7 +4491,7 @@ yam-runtime-check-group-bodies (\ (bindings index scope level path raws group)
     (: lambda (. 2 binding)
      (: checked
       (yam-runtime-check-function-expected
-       (# (. 0 binding) (. 0 lambda) (. 1 lambda))
+       (# (. 0 binding) (. 0 lambda) (. 1 lambda) true)
        scope (+ level 1) (yam-string-concat path (yam-runtime-num index group))
        (# (. 1 binding))
        group)
@@ -4290,30 +4509,26 @@ yam-runtime-demote-groups (\ (env index)
 
 yam-runtime-check-functions-body (\ (p env level path group)
  (also (yam-use-fuel)
-  (: outer (yam-runtime-demote-groups env 0)
-   (: bindings (. 0 p)
-    (: name (yam-runtime-local "functions" path group)
-     (: package (yam-runtime-name name group)
-      (: scope
-       (yam-runtime-group-scope bindings 0 outer
-        (yam-runtime-load (yam-runtime-name "$captures" group) 0 group)
-        group)
-       (: raws
-        (yam-runtime-check-group-bodies bindings 0 scope level path (#) group)
-        (: captures (yam-runtime-capture-bindings outer 0 (#) (#) group)
-         (: body-scope (yam-runtime-group-scope bindings 0 outer package group)
-          (: body
-           (yam-runtime-check (. 1 p) body-scope (+ level 1)
-            (yam-string-concat path "b")
-            group)
-           (: code
-            (# "let" name
-             (yam-runtime-new
-              (# (yam-runtime-obj raws group)
-               (yam-runtime-new (. 1 captures) group))
-              group)
-             (. 1 body))
-            (yam-runtime-checked (. 0 body) code group)))))))))))))
+  (: bindings (. 0 p)
+   (: names (yam-runtime-reflect-binding-names bindings 0 (#))
+    (: used (yam-runtime-free-names "bindings" bindings names (#) 0)
+     (: outer (yam-runtime-demote-groups (yam-runtime-used-bindings env used) 0)
+      (: capture-ref (yam-runtime-name "$captures" group)
+       (: scope (yam-runtime-group-scope bindings 0 outer capture-ref group)
+        (: raws (yam-runtime-check-group-bodies bindings 0 scope level path (#) group)
+         (: captures (. 1 (yam-runtime-capture-bindings outer 0 (#) (#) 1 capture-ref group))
+          (: closed (= (size captures) 0)
+           (: name (yam-runtime-local "functions" path group)
+            (: package (if closed (yam-runtime-obj (# raws) group) (yam-runtime-name name group))
+             (: body-scope (yam-runtime-group-scope bindings 0 (if closed env (yam-runtime-demote-groups env 0)) package group)
+              (: body
+               (yam-runtime-check (. 1 p) body-scope (if closed level (+ level 1))
+                (yam-string-concat path "b") group)
+               (if closed body
+                (yam-runtime-checked (. 0 body)
+                 (# "let" name
+                  (yam-runtime-new (yam-array-concat (# (yam-runtime-obj raws group)) captures) group)
+                  (. 1 body)) group)))))))))))))))))
 
 # "Checking a primitive has the same obligations as checking a function call:
    check its operands, infer a concrete signature, and verify every argument.
@@ -4363,7 +4578,7 @@ yam-runtime-primitive-parameter (\ (op checked group)
   (: first (. 0 (. 0 checked))
    (cond
     (or (str= op "equals") (str= op "to_dynamic")) first
-    (or (str= op "garbage_collect") (str= op "try"))
+    (or-3 (str= op "garbage_collect") (str= op "try") (str= op "limit_fuel"))
     (yam-runtime-type-result first group)
     (str= op "iterator_to_list")
     (yam-runtime-type-field
@@ -4425,6 +4640,23 @@ yam-runtime-cast (\ (value type group)
     "type mismatch" group)
    (. 1 value))))
 
+yam-code-parameter-values (\ (names index)
+ (if (= index (size names)) nil
+  (# (%name (. index names)) (rec names (+ index 1)))))
+
+# "Only helpers that use the compiler group get a wrapper binding it. The
+   generated call passes just the builtin's declared arguments."
+yam-primitive-function (\ (implementation group)
+ (: helper (. 0 implementation)
+  (if (. 2 implementation)
+   (: names (. 1 implementation)
+    (# names
+     (%call (%object helper)
+      (yam-array-append
+       (flatten-to-inner (yam-code-parameter-values names 0))
+       (%object group)))))
+   helper)))
+
 yam-runtime-check-op (\ (payload env level path group)
  (: op (yam-runtime-tag (. 0 payload) group)
   (: primitives (yam-runtime-ops group)
@@ -4445,10 +4677,10 @@ yam-runtime-check-op (\ (payload env level path group)
              (: codes (yam-runtime-operand-codes checked 0 (#))
               (: code
                (if (str= op "to_dynamic")
-                (yam-runtime-new (# (yam-runtime-obj (. 0 types) group) (. 0 codes))
+                (yam-runtime-new (# (yam-runtime-obj (yam-normalize-type (. 0 types) group) group) (. 0 codes))
                  group)
-                (# "call" (yam-runtime-obj (. 2 primitive) group)
-                 (yam-array-append codes (yam-runtime-obj group group))))
+                (# "call" (yam-runtime-obj (yam-primitive-function (. 2 primitive) group) group)
+                 codes))
                (yam-runtime-checked
                 (if (yam-runtime-operands-bottom checked 0 group)
                  (yam-runtime-never group)
@@ -4488,8 +4720,9 @@ yam-runtime-check-primitive-body (\ (e env level path group)
                (. 0 value) group)
          (yam-runtime-checked
           (if (yam-runtime-bottom (. 0 value) group) (yam-runtime-never group) target)
-          (# "call" (yam-runtime-obj yam-runtime-cast group)
-           (# (. 1 value) (yam-runtime-obj target group) (yam-runtime-obj group group)))
+          (# "call"
+           (yam-runtime-obj (yam-primitive-function (# yam-runtime-cast (# "value" "type") true) group) group)
+           (# (. 1 value) (yam-runtime-obj target group)))
           group)))))
      true (yam-runtime-require false "Unknown Expr variant" group))))))
 
@@ -4517,12 +4750,6 @@ yam-runtime-reflect-function-body (\ (f closure-scope group-values bound group)
    (yam-runtime-reflect-expression (. 1 f) closure-scope group-values
     (yam-function-bound-names (. 0 f) 0 bound)
     group))))
-
-yam-runtime-reflect-binding-names (\ (bindings index bound)
- (also (yam-use-fuel)
-  (if (= index (size bindings)) bound
-   (rec bindings (+ index 1) (yam-array-append bound (. 0 (. index bindings)))))
- ))
 
 yam-runtime-reflect-bindings-body
  (\ (bindings closure-scope group-values bound index group)
@@ -4646,26 +4873,38 @@ yam-runtime-check-function-body (\ (f outer level path group)
 yam-runtime-check-function-expected-body (\ (f outer level path expected group)
  (: _ (yam-runtime-depth level group)
   (: args (. 1 f)
-   (: copied (yam-runtime-capture-bindings outer 0 (#) (#) group)
-    (: arguments
-     (yam-runtime-bind-arguments args 0 (. 0 copied) (#) (#) (#) group)
-     (: body
-      (yam-runtime-check (. 2 f) (. 0 arguments) (+ level 1)
-       (yam-string-concat path "f")
-       group)
-      (: t
-       (if (= (size expected) 0)
-        (yam-runtime-function-type (. 1 arguments) (. 0 body) group)
-        (yam-runtime-expected-function (. 0 expected) (. 1 arguments)
-         (. 0 body)
-         group))
-       (: code
-        (# (yam-array-append (. 2 arguments) "$captures")
-         (# "use-fuel" (yam-runtime-lit 1 group) (. 1 body)))
-        (: raw
-         (# (. 0 f) (yam-runtime-capture-parameters outer 0 (#)) args (. 2 f)
-          code 0 (yam-runtime-group-parameters outer 0 (#)) 1)
-         (# t raw (. 1 copied) (yam-runtime-captured-group outer)))))))))))
+   (: is-group (> (size f) 3)
+    (: scope
+     (if is-group outer
+      (: names (yam-runtime-free-names "one" (. 2 f) (yam-function-bound-names args 0 (#)) (#) 0)
+       (yam-runtime-used-bindings outer names)))
+     (: inherited (if is-group (#) (yam-runtime-captured-group scope))
+      (: offset (if is-group 1 (size inherited))
+       (: capture-ref (yam-runtime-name "$captures" group)
+        (: package (if is-group capture-ref (yam-runtime-load capture-ref 0 group))
+         (: copied (yam-runtime-capture-bindings scope 0 (#) (#) offset package group)
+          (: arguments (yam-runtime-bind-arguments args 0 (. 0 copied) (#) (#) (#) group)
+           (: body (yam-runtime-check (. 2 f) (. 0 arguments) (+ level 1)
+             (yam-string-concat path "f") group)
+            (: t
+             (if (= (size expected) 0)
+              (yam-runtime-function-type (. 1 arguments) (. 0 body) group)
+              (yam-runtime-expected-function (. 0 expected) (. 1 arguments) (. 0 body) group))
+             (: code
+              (# (yam-array-append (. 2 arguments) "$captures")
+               (# "use-fuel" (yam-runtime-lit 1 group) (. 1 body)))
+              (: constants (yam-runtime-capture-constants scope 0 group)
+               (: semantic
+                (if (nil? constants) (. 2 f)
+                 (yam-runtime-reflect-expression (. 2 f)
+                  (# (flatten-to-inner constants) (#) (#)) (#)
+                  (yam-function-bound-names args 0 (#)) group))
+                (: raw
+                 (# (. 0 f) (yam-runtime-capture-parameters scope 0 (#) group) args semantic
+                  code (if is-group (- 0 2) (- 0 3))
+                  (yam-runtime-group-parameters scope 0 (#)) offset)
+                 (# t raw (. 1 copied) inherited))))))))))))))))))
+
 
 yam-runtime-expected-function-body (\ (t args returns group)
  (also (yam-use-fuel)
@@ -4693,26 +4932,23 @@ yam-runtime-function-label-body (\ (args i label group)
       (yam-runtime-logical (. 1 (. i args)) group)))
     group))))
 
-yam-runtime-capture-bindings-body (\ (outer i env captures group)
- (if (= i (size outer)) (# env captures)
-  (: binding (. i outer)
-   (: copy
-    (if (. 3 binding)
-     (# (. 0 binding) (. 1 binding)
-      (yam-runtime-group-reference
-       (yam-runtime-load (yam-runtime-name "$captures" group) 0 group)
-       (. 5 binding)
-       group)
-      true (yam-runtime-load (yam-runtime-name "$captures" group) 0 group)
-      (. 5 binding))
-     (# (. 0 binding) (. 1 binding)
-      (yam-runtime-load (yam-runtime-name "$captures" group)
-       (+ (size captures) 1)
-       group)
-      false (#) 0))
-    (yam-runtime-capture-bindings outer (+ i 1) (yam-array-append env copy)
-     (if (. 3 binding) captures (yam-array-append captures (. 2 binding)))
-     group)))))
+yam-runtime-capture-bindings-body (\ (outer i env captures offset package group)
+ (also (yam-use-fuel)
+  (if (= i (size outer)) (# env captures)
+   (: binding (. i outer)
+    (: constant (yam-runtime-constant-binding? binding)
+     (: grouped (. 3 binding)
+      (: copy
+       (cond constant binding
+        grouped (# (. 0 binding) (. 1 binding)
+          (yam-runtime-group-reference package (. 5 binding) group)
+          true package (. 5 binding))
+        true (# (. 0 binding) (. 1 binding)
+          (yam-runtime-load (yam-runtime-name "$captures" group) (+ (size captures) offset) group)
+          false (#) 0))
+       (yam-runtime-capture-bindings outer (+ i 1) (yam-array-append env copy)
+        (if (or constant grouped) captures (yam-array-append captures (. 2 binding)))
+        offset package group))))))))
 
 yam-runtime-bind-arguments-body (\ (args i env types names seen group)
  (also (yam-use-fuel)
@@ -4795,10 +5031,12 @@ yam-runtime-check-body (\ (e env level path group)
         (yam-string-concat path "l")
         group)
        (yam-runtime-checked (. 0 f)
-        (yam-runtime-new
-         (# (yam-runtime-obj (. 1 f) group)
-          (yam-runtime-new (yam-array-concat (# (. 3 f)) (. 2 f)) group))
-         group)
+        (: captures (yam-array-concat (. 3 f) (. 2 f))
+         (if (= (size captures) 0)
+          (yam-runtime-obj (# (. 1 f) (#)) group)
+          (yam-runtime-new
+           (# (yam-runtime-obj (. 1 f) group) (yam-runtime-new captures group))
+           group)))
         group))
       (yam-equal? k "call")
       (yam-runtime-check-call p env level path group)
@@ -4839,6 +5077,24 @@ yam-runtime-check-body (\ (e env level path group)
       (yam-runtime-check-functions p env level path group)
       true (yam-runtime-check-primitive e env level path group)))))))
 
+yam-runtime-call-code (\ (source callee args env path group)
+ (if (str= (. 0 callee) "object")
+  (: closure (. 1 callee)
+   (# "call" (yam-runtime-obj (. 4 (. 0 closure)) group)
+    (yam-array-append args (yam-runtime-obj (. 1 closure) group))))
+  (: binding
+   (if (str= (. 0 source) "name")
+    (yam-runtime-env-lookup env (. 0 (. 1 source)) (- (size env) 1) group) (#))
+   (if (if (nil? binding) false (. 3 binding))
+    (: package (. 4 binding)
+     (: descriptor (yam-runtime-group-descriptor package (. 5 binding) group)
+      (# "call" (yam-runtime-load descriptor 4 group) (yam-array-append args package))))
+    (: n (yam-runtime-local "callee" path group)
+     (: local (yam-runtime-name n group)
+      (# "let" n callee
+       (# "call" (yam-runtime-load (yam-runtime-load local 0 group) 4 group)
+        (yam-array-append args (yam-runtime-load local 1 group))))))))))
+
 yam-runtime-check-call-body (\ (p env level path group)
  (also (yam-use-fuel)
   (: callee
@@ -4857,19 +5113,11 @@ yam-runtime-check-call-body (\ (p env level path group)
          (: values
           (yam-runtime-check-values args t keys env level path 0 (#) false
            false group)
-          (: n (yam-runtime-local "callee" path group)
-           (: invocation
-            (# "call"
-             (yam-runtime-load
-              (yam-runtime-load (yam-runtime-name n group) 0 group)
-              4 group)
-             (yam-array-append (. 0 values)
-              (yam-runtime-load (yam-runtime-name n group) 1 group)))
-            (yam-runtime-checked
-             (if (. 1 values) (yam-runtime-never group)
-              (yam-runtime-child t (. 1 (. 1 d)) group))
-             (# "let" n (. 1 callee) invocation)
-             group)))))))))))))
+          (: code (yam-runtime-call-code (. 0 p) (. 1 callee) (. 0 values) env path group)
+           (yam-runtime-checked
+            (if (. 1 values) (yam-runtime-never group)
+             (yam-runtime-child t (. 1 (. 1 d)) group))
+            code group))))))))))))
 
 yam-runtime-check-values-body
  (\ (values t expected env level path i codes stopped fields group)
@@ -4897,12 +5145,12 @@ yam-runtime-check-struct-body (\ (p env level path group)
       (: _
        (yam-runtime-require (= (size fields) (size (. 1 p)))
         "Wrong struct field count" group)
-       (: values
-        (yam-runtime-check-values (. 1 p) t fields env level path 0 (#) false
-         true group)
-        (yam-runtime-checked (if (. 1 values) (yam-runtime-never group) t)
-         (yam-runtime-new (. 0 values) group)
-         group)))))))))
+       (: sorted (yam-sort-fields fields)
+        (: ordered (flatten-to-inner (yam-reorder-fields sorted fields (. 1 p) 0))
+         (: values (yam-runtime-check-values ordered t fields env level path 0 (#) false true group)
+          (yam-runtime-checked (if (. 1 values) (yam-runtime-never group) t)
+           (yam-runtime-new (. 0 values) group)
+           group)))))))))))
 
 yam-runtime-check-enum-body (\ (p env level path group)
  (also (yam-use-fuel)
@@ -5012,7 +5260,7 @@ yam-runtime-check-cases-body
 
 yam-runtime-compile-body (\ (f group)
  (: result (yam-runtime-check-function f (#) 0 "root" group)
-  (# (. 0 result) (# (. 1 result) (# (#))))))
+  (# (yam-normalize-type (. 0 result) group) (# (. 1 result) (#)))))
 
 yam-runtime-merge-types-body (\ (types params i entries origins subs group)
  (also (yam-use-fuel)
@@ -5206,7 +5454,7 @@ yam-runtime-prepare-call-body (\ (f args group)
        (: values (yam-runtime-call-values t keys args 0 (#) group)
         (: closure (. 1 f)
          (# (. 4 (. 0 closure)) (yam-array-append values (. 1 closure))
-          (yam-runtime-child t (. 1 (. 1 d)) group)))))))))))
+          (yam-normalize-type (yam-runtime-child t (. 1 (. 1 d)) group) group)))))))))))
 
 yam-runtime-call-values-body (\ (t keys args i values group)
  (also (yam-use-fuel)
@@ -5221,7 +5469,9 @@ yam-runtime-call-values-body (\ (t keys args i values group)
       group))))))
 
 yam-runtime-lookup-type-body (\ (t label group)
- (also (yam-use-fuel) (yam-runtime-lookup-type-loop t label 0 (# "none" (#)) group)))
+ (also (yam-use-fuel)
+  (: found (yam-runtime-lookup-type-loop t label 0 (# "none" (#)) group)
+   (if (str= (. 0 found) "some") (# "some" (yam-normalize-type (. 1 found) group)) found))))
 
 yam-runtime-lookup-type-loop-body (\ (t label i found group)
  (also (yam-use-fuel)
@@ -5433,33 +5683,34 @@ yam-reflect (\ (environment type)
   (yam-reflect-key yam-reflection-group environment type
    (yam-reflection-state nil nil))
   (: state (.1 result)
-   (# (flatten-to-inner (yam-reflection-entries (.0 state) (.1 state)))
+   (# (yam-sort-fields (flatten-to-inner (yam-reflection-entries (.0 state) (.1 state))))
     (.0 result)))))
 
-# "Inspecting a snapshot is deliberately shallow. info returns the descriptor
-   for one key and wraps its references as new Type handles sharing the same
-   table. Looking at an enum does not eagerly expand every variant's type."
+# "Inspecting a snapshot exposes only its immediate shape. Each returned
+   Type gets the reachable table for its own root."
 
-yam-info-fields (\ (table fields index)
+yam-info-fields (\ (table fields index group)
  (if (= index (size fields)) nil
   (: field (. index fields)
-   (# (# (.0 field) (# table (.1 field))) (rec table fields (+ index 1))))))
+   (# (# (. 0 field) (yam-normalize-type (# table (. 1 field)) group))
+    (rec table fields (+ index 1) group)))))
 
-yam-info-arguments (\ (table keys index)
+yam-info-arguments (\ (table keys index group)
  (if (= index (size keys)) nil
-  (# (# table (. index keys)) (rec table keys (+ index 1)))))
+  (# (yam-normalize-type (# table (. index keys)) group)
+   (rec table keys (+ index 1) group))))
 
 yam-info (\ (type group)
  (: descriptor (yam-runtime-definition type group)
-  (: kind (.0 descriptor)
-   (: payload (.1 descriptor)
+  (: kind (. 0 descriptor)
+   (: payload (. 1 descriptor)
     (# kind
-     (cond (str= kind "list") (# (.0 type) payload)
+     (cond (str= kind "list") (yam-normalize-type (# (. 0 type) payload) group)
       (or (str= kind "struct") (str= kind "enum"))
-      (# (flatten-to-inner (yam-info-fields (.0 type) payload 0)))
+      (# (flatten-to-inner (yam-info-fields (. 0 type) (yam-sort-fields payload) 0 group)))
       (str= kind "function")
-      (# (flatten-to-inner (yam-info-arguments (.0 type) (.0 payload) 0))
-       (# (.0 type) (.1 payload)))
+      (# (flatten-to-inner (yam-info-arguments (. 0 type) (. 0 payload) 0 group))
+       (yam-normalize-type (# (. 0 type) (. 1 payload)) group))
       true (#)))))))
 
 # "Builtins connect typed Yam signatures to ordinary functions
@@ -5565,14 +5816,14 @@ yam-builtin-type-snapshot
 
 yam-builtin-dynamic-type (\ (value) (.0 value))
 
-# "Inspect one layer of a Dynamic. Children share the original type table
-   and each carries the key of its own recorded type."
+# "Inspect one layer of a Dynamic. Child values carry their own normalized
+   types. List elements share one normalized element descriptor."
 
 yam-dynamic-fields (\ (type fields values index group)
  (also (yam-use-fuel)
   (if (= index (size fields)) nil
    (: field (. index fields)
-    (# (# (. 0 field) (# (yam-runtime-child type (. 1 field) group) (. index values)))
+    (# (# (. 0 field) (# (yam-normalize-type (yam-runtime-child type (. 1 field) group) group) (. index values)))
      (rec type fields values (+ index 1) group))))))
 
 yam-dynamic-items (\ (element values index)
@@ -5593,12 +5844,12 @@ yam-builtin-dynamic-kind (\ (value group)
        (str= kind "dynamic") (# "dynamic" raw)
        (str= kind "type") (# "type" raw)
        (str= kind "struct")
-       (# "struct" (flatten-to-inner (yam-dynamic-fields type (. 1 descriptor) raw 0 group)))
+       (# "struct" (yam-sort-fields (flatten-to-inner (yam-dynamic-fields type (. 1 descriptor) raw 0 group))))
        (str= kind "enum")
        (: variant (. 0 raw)
-        (# "enum" (# variant (# (yam-runtime-type-field type variant group) (. 1 raw)))))
+        (# "enum" (# variant (# (yam-normalize-type (yam-runtime-type-field type variant group) group) (. 1 raw)))))
        (str= kind "list")
-       (: element (yam-runtime-child type (. 1 descriptor) group)
+       (: element (yam-normalize-type (yam-runtime-child type (. 1 descriptor) group) group)
         (# "list" (flatten-to-inner (yam-dynamic-items element raw 0))))
        (str= kind "function") (# "function" raw)
        true
@@ -5614,43 +5865,45 @@ yam-builtin-cast (\ (value type group)
 yam-builtin-compile (\ (name arguments body group)
  (yam-runtime-compile (# name arguments body) group))
 
-# "The control-flow builtins need small VM-expression wrappers.
-   garbage_collect creates a collection checkpoint around invoking a closure,
-   not around constructing the closure. try and run sandbox execution and
-   translate the VM's result codes into the public Execution enum. Their
-   argument and result values use the ordinary closure ABI."
+# "The control-flow builtins use the ordinary closure ABI. A try sandbox
+   supplies the maximum unsigned fuel word, so it leaves the caller's fuel
+   untouched. A finite sandbox catches exhaustion of its own budget and
+   propagates any crash."
+
+yam-code-invoke-action (\ (action)
+ (%call (%load (%load-0 action) (%word 4)) (# (%load-1 action))))
 
 yam-code-checked-fuel (\ (fuel)
  (%if (%and (%compare (%load-0 fuel) (%word 0)) (%word 4)) (%word 0)
   (%load-0 fuel)))
 
-yam-code-sandbox (\ (fuel body)
- (%let "$execution" (%sandbox (yam-code-checked-fuel fuel) body)
-  (%let "$status" (%load-0 (%load-0 (%name "$execution")))
+yam-builtin-garbage-collect (# (# "action")
+ (%collect-garbage (yam-code-invoke-action (%name "action"))))
+
+yam-builtin-try (# (# "action")
+ (%let "$outcome"
+  (%sandbox (%word 18446744073709551615) (yam-code-invoke-action (%name "action")))
+  (%new-inner
+   (# (%if (%load-0 (%load-0 (%name "$outcome"))) (%object "error") (%object "ok"))
+    (%load-1 (%name "$outcome"))))))
+
+yam-builtin-limit-fuel (# (# "action" "fuel")
+ (%let "$outcome"
+  (%sandbox (yam-code-checked-fuel (%name "fuel")) (yam-code-invoke-action (%name "action")))
+  (%let "$status" (%load-0 (%load-0 (%name "$outcome")))
    (%if (%and (%compare (%name "$status") (%word 2)) (%word 1))
-    (%object (# "out_of_fuel" (#)))
-    (%new-inner
-     (# (%if (%name "$status") (%object "crashed") (%object "returned"))
-      (%load-1 (%name "$execution"))))))))
+    (%object (# "none" (#)))
+    (%if (%name "$status")
+     (%crash (%load-1 (%name "$outcome")))
+     (%new-inner (# (%object "some") (%load-1 (%name "$outcome")))))))))
 
-yam-builtin-garbage-collect (# (# "action" "$runtime")
- (%collect-garbage
-  (%call (%load (%load-0 (%name "action")) (%word 4))
-   (# (%load-1 (%name "action"))))))
-
-yam-builtin-try (# (# "action" "fuel" "$runtime")
- (yam-code-sandbox (%name "fuel")
-  (%call (%load (%load-0 (%name "action")) (%word 4))
-   (# (%load-1 (%name "action"))))))
-
-yam-builtin-run (# (# "function" "arguments" "fuel" "$runtime")
- (yam-code-sandbox (%name "fuel")
-  (%let "$plan"
-   (%call (%object yam-runtime-prepare-call-body)
-    (# (%name "function") (%name "arguments") (%name "$runtime")))
-   (%new-inner
-    (# (%load (%name "$plan") (%word 2))
-     (%call-indirect (%load-0 (%name "$plan")) (%load-1 (%name "$plan"))))))))
+yam-builtin-run (# (# "function" "arguments" "group")
+ (%let "$plan"
+  (%call (%object yam-runtime-prepare-call-body)
+   (# (%name "function") (%name "arguments") (%name "group")))
+  (%new-inner
+   (# (%load (%name "$plan") (%word 2))
+    (%call-indirect (%load-0 (%name "$plan")) (%load-1 (%name "$plan")))))))
 
 # "Builtin selection uses canonical signatures. Generic parameter spelling
    does not matter: a one-parameter builtin is compared using T. The table
@@ -5681,32 +5934,34 @@ yam-builtin-signature (\ (function)
      ", ")
     ")"))))
 
-yam-function-name-value (\ (function group) (. 0 (. 0 function)))
-yam-function-arguments-value (\ (function group) (. 2 (. 0 function)))
+yam-function-name-value (\ (function) (. 0 (. 0 function)))
+yam-function-arguments-value (\ (function) (. 2 (. 0 function)))
 
 yam-function-code (\ (function group)
  (: raw (. 0 function)
   (: values (. 1 function)
-   (: group-values
-    (if (= (. 5 raw) (- 0 1)) values
-     (if (= (. 7 raw) 0) (. (. 5 raw) values) (#)))
-    (: captures (yam-function-capture-values raw values 0 (#))
-     (: bindings (. 6 raw)
-      (: scope (# captures bindings (if (= (size bindings) 0) (#) (. 0 values)))
-       (yam-runtime-reflect-expression (. 3 raw) scope group-values
-        (yam-function-bound-names (. 2 raw) 0 (#))
-        group))))))))
+   (: layout (. 5 raw)
+    (: group-values
+     (cond (>= layout 0) (. layout values) (= layout (- 0 1)) values true (#))
+     (: captures (yam-function-capture-values raw values 0 (#))
+      (: bindings (. 6 raw)
+       (: package
+        (cond (= (size bindings) 0) (#) (= layout (- 0 2)) values true (. 0 values))
+        (yam-runtime-reflect-expression (. 3 raw) (# captures bindings package) group-values
+         (yam-function-bound-names (. 2 raw) 0 (#)) group)))))))))
 
-yam-code-parameter-values (\ (names index)
- (if (= index (size names)) nil
-  (# (%name (. index names)) (rec names (+ index 1)))))
+# "Heap inspection reads only existing objects. The tree viewer keeps opaque
+   references so its cost follows the branches the user actually opens."
+yam-heap-object (\ (value) (. 1 value))
 
-yam-normalize-primitive (\ (helper names aware)
- (: parameters (yam-array-append names "$runtime")
-  (: values (flatten-to-inner (yam-code-parameter-values names 0))
-   (# parameters
-    (%call (%object helper)
-     (if aware (yam-array-append values (%name "$runtime")) values))))))
+yam-heap-words (\ (value index)
+ (also (yam-use-fuel)
+  (if (= index (size value)) nil
+   (# (load-word value index) (rec value (+ index 1))))))
+
+yam-heap-object-kind (\ (value)
+ (if (inner? value) (# "inner" value)
+  (# "leaf" (flatten-to-inner (yam-heap-words value 0)))))
 
 yam-builtin-argument-types (\ (arguments index)
  (if (= index (size arguments)) nil
@@ -5717,139 +5972,151 @@ yam-builtin-argument-types (\ (arguments index)
 yam-builtin-entry (\ (op signature parameters arguments returns helper)
  (# op (yam-primitive-type returns) helper
   (if (nil? helper) nil
-   (# (.0 helper) (%use-fuel (%word 1) (.1 helper))))
+   (if (. 2 helper) nil
+    (: names (. 1 helper)
+     (# names
+      (%use-fuel (%word 1)
+       (%call (%object (. 0 helper))
+        (flatten-to-inner (yam-code-parameter-values names 0))))))))
   parameters (flatten-to-inner (yam-builtin-argument-types arguments 0))
   signature))
 
 yam-builtin-table (#
  (yam-builtin-entry "equals" "equals[T](T, T)" (# "T") (# "T" "T") "Bool"
-  (yam-normalize-primitive yam-object-equals (# "$a0" "$a1") false))
+  (# yam-object-equals (# "$a0" "$a1") false))
  (yam-builtin-entry "type_info" "info(Type)" (#) (# "Type") "TypeInfo"
-  (yam-normalize-primitive yam-info (# "$a0") true))
+  (# yam-info (# "$a0") true))
  (yam-builtin-entry "type_lookup" "lookup_type(Type, String)" (#)
   (# "Type" "String") "Maybe[Type]"
-  (yam-normalize-primitive yam-builtin-type-lookup (# "$a0" "$a1") true))
+  (# yam-builtin-type-lookup (# "$a0" "$a1") true))
  (yam-builtin-entry "type_equals" "==(Type, Type)" (#) (# "Type" "Type") "Bool"
-  (yam-normalize-primitive yam-builtin-type-equals (# "$a0" "$a1") true))
+  (# yam-builtin-type-equals (# "$a0" "$a1") true))
  (yam-builtin-entry "type_name" "name(Type)" (#) (# "Type") "String"
-  (yam-normalize-primitive yam-builtin-type-name (# "$a0") true))
+  (# yam-builtin-type-name (# "$a0") true))
  (yam-builtin-entry "dynamic_type" "dynamic_type(Dynamic)" (#)
   (# "Dynamic") "Type"
-  (yam-normalize-primitive yam-builtin-dynamic-type (# "$a0") false))
+  (# yam-builtin-dynamic-type (# "$a0") false))
  (yam-builtin-entry "dynamic_kind" "kind(Dynamic)" (#)
   (# "Dynamic") "DynamicKind"
-  (yam-normalize-primitive yam-builtin-dynamic-kind (# "$a0") true))
+  (# yam-builtin-dynamic-kind (# "$a0") true))
  (yam-builtin-entry "type_snapshot" "type_snapshot(List[TypeDefinition], String)" (#)
   (# "List[TypeDefinition]" "String") "Type"
-  (yam-normalize-primitive yam-builtin-type-snapshot (# "$a0" "$a1") true))
- (yam-builtin-entry "run" "run(Dynamic, List[Dynamic], Int)" (#)
-  (# "Dynamic" "List[Dynamic]" "Int") "Execution[Dynamic]"
-  (yam-normalize-primitive yam-builtin-run (# "$a0" "$a1" "$a2") true))
+  (# yam-builtin-type-snapshot (# "$a0" "$a1") true))
+ (yam-builtin-entry "run" "run(Dynamic, List[Dynamic])" (#)
+  (# "Dynamic" "List[Dynamic]") "Dynamic"
+  (# yam-builtin-run (# "$a0" "$a1") true))
  (yam-builtin-entry "garbage_collect" "garbage_collect[T](fun() T)" (# "T")
   (# "fun() T") "T"
-  (yam-normalize-primitive yam-builtin-garbage-collect (# "$a0") true))
- (yam-builtin-entry "try" "try[T](fun() T, Int)" (# "T")
-  (# "fun() T" "Int") "Execution[T]"
-  (yam-normalize-primitive yam-builtin-try (# "$a0" "$a1") true))
+  (# yam-builtin-garbage-collect (# "$a0") false))
+ (yam-builtin-entry "try" "try[T](fun() T)" (# "T")
+  (# "fun() T") "Result[T, Dynamic]"
+  (# yam-builtin-try (# "$a0") false))
+ (yam-builtin-entry "limit_fuel" "limit_fuel[T](fun() T, Int)" (# "T")
+  (# "fun() T" "Int") "Maybe[T]"
+  (# yam-builtin-limit-fuel (# "$a0" "$a1") false))
  (yam-builtin-entry "iterator_to_list" "to_list[T](Iter[T])" (# "T")
   (# "Iter[T]") "List[T]"
-  (yam-normalize-primitive yam-iterator-list (# "$a0") false))
+  (# yam-iterator-list (# "$a0") false))
  (yam-builtin-entry "string_bytes" "bytes(String)" (#)
   (# "String") "List[Byte]"
-  (yam-normalize-primitive yam-string-bytes (# "$a0") false))
+  (# yam-string-bytes (# "$a0") false))
  (yam-builtin-entry "string_from_bytes" "string(List[Byte])" (#)
   (# "List[Byte]") "String"
-  (yam-normalize-primitive yam-pack-bytes (# "$a0") false))
+  (# yam-pack-bytes (# "$a0") false))
  (yam-builtin-entry "string_concat" "concat(String, String)" (#)
   (# "String" "String") "String"
-  (yam-normalize-primitive yam-string-concat (# "$a0" "$a1") false))
+  (# yam-string-concat (# "$a0" "$a1") false))
  (yam-builtin-entry "crash" "crash(Dynamic)" (#) (# "Dynamic") "Never"
-  (yam-normalize-primitive crash (# "$a0") false))
+  (# crash (# "$a0") false))
  (yam-builtin-entry "bitcast_int_to_float" "bitcast_int_to_float(Int)" (#)
   (# "Int") "Float"
-  (yam-normalize-primitive yam-identity (# "$a0") false))
+  (# yam-identity (# "$a0") false))
  (yam-builtin-entry "bitcast_float_to_int" "bitcast_float_to_int(Float)" (#)
   (# "Float") "Int"
-  (yam-normalize-primitive yam-identity (# "$a0") false))
+  (# yam-identity (# "$a0") false))
  (yam-builtin-entry "int_to_float" "to_float(Int)" (#) (# "Int") "Float"
-  (yam-normalize-primitive int->float (# "$a0") false))
+  (# int->float (# "$a0") false))
  (yam-builtin-entry "float_to_int" "to_int(Float)" (#) (# "Float") "Int"
-  (yam-normalize-primitive yam-float-to-int (# "$a0") false))
+  (# yam-float-to-int (# "$a0") false))
  (yam-builtin-entry "float_add" "+(Float, Float)" (#)
   (# "Float" "Float") "Float"
-  (yam-normalize-primitive f+ (# "$a0" "$a1") false))
+  (# f+ (# "$a0" "$a1") false))
  (yam-builtin-entry "float_subtract" "-(Float, Float)" (#)
   (# "Float" "Float") "Float"
-  (yam-normalize-primitive f- (# "$a0" "$a1") false))
+  (# f- (# "$a0" "$a1") false))
  (yam-builtin-entry "float_multiply" "*(Float, Float)" (#)
   (# "Float" "Float") "Float"
-  (yam-normalize-primitive f* (# "$a0" "$a1") false))
+  (# f* (# "$a0" "$a1") false))
  (yam-builtin-entry "float_divide" "/(Float, Float)" (#)
   (# "Float" "Float") "Float"
-  (yam-normalize-primitive f/ (# "$a0" "$a1") false))
+  (# f/ (# "$a0" "$a1") false))
  (yam-builtin-entry "float_compare_flags" "float_compare_flags(Float, Float)" (#)
   (# "Float" "Float") "Int"
-  (yam-normalize-primitive yam-float-flags (# "$a0" "$a1") false))
+  (# yam-float-flags (# "$a0" "$a1") false))
  (yam-builtin-entry "int_to_byte" "lower_byte(Int)" (#) (# "Int") "Byte"
-  (yam-normalize-primitive yam-byte (# "$a0") false))
+  (# yam-byte (# "$a0") false))
  (yam-builtin-entry "byte_to_int" "to_int(Byte)" (#) (# "Byte") "Int"
-  (yam-normalize-primitive yam-identity (# "$a0") false))
+  (# yam-identity (# "$a0") false))
  (yam-builtin-entry "int_add" "+(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive + (# "$a0" "$a1") false))
+  (# + (# "$a0" "$a1") false))
  (yam-builtin-entry "int_subtract" "-(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive - (# "$a0" "$a1") false))
+  (# - (# "$a0" "$a1") false))
  (yam-builtin-entry "int_multiply" "*(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive * (# "$a0" "$a1") false))
+  (# * (# "$a0" "$a1") false))
  (yam-builtin-entry "int_divide" "/(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive yam-int-divide (# "$a0" "$a1") false))
+  (# yam-int-divide (# "$a0" "$a1") false))
  (yam-builtin-entry "int_modulo" "mod(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive yam-int-modulo (# "$a0" "$a1") false))
+  (# yam-int-modulo (# "$a0" "$a1") false))
  (yam-builtin-entry "int_remainder" "rem(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive yam-int-remainder (# "$a0" "$a1") false))
+  (# yam-int-remainder (# "$a0" "$a1") false))
  (yam-builtin-entry "int_and" "&(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive and (# "$a0" "$a1") false))
+  (# and (# "$a0" "$a1") false))
  (yam-builtin-entry "int_or" "|(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive or (# "$a0" "$a1") false))
+  (# or (# "$a0" "$a1") false))
  (yam-builtin-entry "int_xor" "xor(Int, Int)" (#) (# "Int" "Int") "Int"
-  (yam-normalize-primitive xor (# "$a0" "$a1") false))
+  (# xor (# "$a0" "$a1") false))
  (yam-builtin-entry "int_compare" "<=>(Int, Int)" (#)
   (# "Int" "Int") "Ordering"
-  (yam-normalize-primitive yam-int-ordering (# "$a0" "$a1") false))
+  (# yam-int-ordering (# "$a0" "$a1") false))
  (yam-builtin-entry "list_length" "length[T](List[T])" (# "T")
   (# "List[T]") "Int"
-  (yam-normalize-primitive size (# "$a0") false))
+  (# size (# "$a0") false))
  (yam-builtin-entry "list_get" "get[T](List[T], Int)" (# "T")
   (# "List[T]" "Int") "T"
-  (yam-normalize-primitive yam-list-get (# "$a0" "$a1") false))
+  (# yam-list-get (# "$a0" "$a1") false))
  (yam-builtin-entry "list_generate" "generate_list[T](Int, fun(Int) T)" (# "T")
   (# "Int" "fun(Int) T") "List[T]"
-  (yam-normalize-primitive yam-list-generate (# "$a0" "$a1") false))
+  (# yam-list-generate (# "$a0" "$a1") false))
  (yam-builtin-entry "list_push" "push[T](List[T], T)" (# "T")
   (# "List[T]" "T") "List[T]"
-  (yam-normalize-primitive yam-array-append (# "$a0" "$a1") false))
+  (# yam-array-append (# "$a0" "$a1") false))
  (yam-builtin-entry "list_push_all" "push_all[T](List[T], List[T])" (# "T")
   (# "List[T]" "List[T]") "List[T]"
-  (yam-normalize-primitive yam-array-concat (# "$a0" "$a1") false))
+  (# yam-array-concat (# "$a0" "$a1") false))
  (yam-builtin-entry "list_slice" "slice[T](List[T], Range[Int])" (# "T")
   (# "List[T]" "Range[Int]") "List[T]"
-  (yam-normalize-primitive yam-list-range (# "$a0" "$a1") false))
+  (# yam-list-range (# "$a0" "$a1") false))
  (yam-builtin-entry "list_set" "set[T](List[T], Int, T)" (# "T")
   (# "List[T]" "Int" "T") "List[T]"
-  (yam-normalize-primitive yam-list-set (# "$a0" "$a1" "$a2") false))
+  (# yam-list-set (# "$a0" "$a1" "$a2") false))
  (yam-builtin-entry "to_dynamic" "to_dynamic[T](T)" (# "T") (# "T") "Dynamic" nil)
  (yam-builtin-entry "compile" "compile(String, List[FieldType], Expr)" (#)
   (# "String" "List[FieldType]" "Expr") "Dynamic"
-  (yam-normalize-primitive yam-builtin-compile (# "$a0" "$a1" "$a2") true))
+  (# yam-builtin-compile (# "$a0" "$a1" "$a2") true))
  (yam-builtin-entry "function_code" "code(DynamicFunction)" (#) (# "DynamicFunction") "Expr"
-  (yam-normalize-primitive yam-function-code (# "$a0") true))
+  (# yam-function-code (# "$a0") true))
+ (yam-builtin-entry "heap_object" "heap_object(Dynamic)" (#) (# "Dynamic") "HeapObject"
+  (# yam-heap-object (# "$a0") false))
+ (yam-builtin-entry "heap_object_kind" "kind(HeapObject)" (#) (# "HeapObject") "HeapObjectKind"
+  (# yam-heap-object-kind (# "$a0") false))
  (yam-builtin-entry "function_name" "name(DynamicFunction)" (#) (# "DynamicFunction") "String"
-  (yam-normalize-primitive yam-function-name-value (# "$a0") true))
+  (# yam-function-name-value (# "$a0") false))
  (yam-builtin-entry "function_arguments" "arguments(DynamicFunction)" (#)
   (# "DynamicFunction") "List[FieldType]"
-  (yam-normalize-primitive yam-function-arguments-value (# "$a0") true)))
+  (# yam-function-arguments-value (# "$a0") false)))
 
-# "Check the notebook's Op declaration and use it as the runtime type
-   template. The checker dispatches by the variant name."
+# "The builtin catalog defines the canonical Op template. The notebook
+   declaration is checked against it before executing the cell."
 
 yam-runtime-group (\ (primitives templates)
  (yam-array-concat yam-runtime-base-group
@@ -5858,8 +6125,6 @@ yam-runtime-group (\ (primitives templates)
    yam-runtime-reflect-many-body yam-runtime-reflect-function-body
    yam-runtime-reflect-bindings-body templates)))
 
-yam-runtime-without-ops (yam-runtime-group (#) yam-primitive-templates)
-
 yam-builtin-op-map-at (\ (index result)
  (if (= index (size yam-builtin-table)) result
   (: entry (. index yam-builtin-table)
@@ -5867,32 +6132,16 @@ yam-builtin-op-map-at (\ (index result)
 
 yam-builtin-op-map (yam-builtin-op-map-at 0 nil)
 
-yam-op-template-fields (\ (environment fields index)
- (if (= index (size fields)) nil
-  (: field (. index fields)
-   (: op (. 0 field)
-    (also (assert (not-nil? (yam-map-entry yam-builtin-op-map op)) (# "Unknown Op variant" op))
-     (also
-      (assert (yam-equal? (yam-resolved-type environment (. 1 field) nil)
-               yam-type-nothing)
-       (# "Op variant must have no payload" op))
-      (# (# op yam-type-nothing) (rec environment fields (+ index 1)))))))))
+yam-op-fields (\ (index)
+ (if (= index (size yam-builtin-table)) nil
+  (# (# (. 0 (. index yam-builtin-table)) yam-type-nothing)
+   (rec (+ index 1)))))
 
-yam-environment-with-ops (\ (environment)
- (: present (yam-map-entry (yam-types environment) "Op")
-  (if (or (nil? present) (not-nil? (yam-runtime-ops (yam-runtime environment)))) environment
-   (: definition (. 1 present)
-    (also (assert (str= (. 0 definition) "enum") "Op must be an enum")
-     (also (assert (nil? (. 1 definition)) "Op must have no type parameters")
-      (: fields (. 2 definition)
-       (also (assert (= (size fields) (size yam-builtin-table)) "Wrong Op variant count")
-        (: template
-         (yam-primitive-template
-          (# "Op" "enum" 0 (flatten-to-inner (yam-op-template-fields environment fields 0))))
-         (yam-environment (yam-types environment) (yam-functions environment)
-          (yam-function-names environment) (yam-globals environment)
-          (yam-runtime-group yam-builtin-op-map
-           (yam-array-append yam-primitive-templates template))))))))))))
+yam-op-layout (# "Op" "enum" 0 (yam-sort-fields (flatten-to-inner (yam-op-fields 0))))
+
+yam-runtime
+ (yam-runtime-group yam-builtin-op-map
+  (yam-array-append yam-primitive-templates (yam-primitive-template yam-op-layout)))
 
 yam-builtin-lookup (\ (signature index)
  (if (= index (size yam-builtin-table)) (crash (# "Unknown builtin" signature))
@@ -5944,15 +6193,13 @@ yam-builtin-body (\ (environment function substitutions)
          (yam-map-get substitutions (.0 (yam-function-parameters function)))))
        (.0 arguments)))
      (str= op "to_static")
-     (%call (%object yam-builtin-cast)
+     (%call (%object (yam-primitive-function (# yam-builtin-cast (# "value" "type") true) yam-runtime))
       (# (.0 arguments)
        (%object
         (yam-reflect environment
-         (yam-map-get substitutions (.0 (yam-function-parameters function)))))
-       (%object (yam-runtime environment))))
+         (yam-map-get substitutions (.0 (yam-function-parameters function)))))))
      true
-     (%call (%object (. 2 description))
-      (yam-array-append arguments (%object (yam-runtime environment)))))))))
+     (%call (%object (yam-primitive-function (. 2 description) yam-runtime)) arguments))))))
 
 # "Lowering checked expressions
 
@@ -6219,7 +6466,7 @@ yam-describe-type (\ (context type)
    (: table (. 3 context)
     (: entry (yam-array-find-entry table key 0)
      (if (< entry 0) (yam-reflect (yam-lowering-environment context) concrete)
-      (# table key)))))))
+      (yam-normalize-type (# table key) yam-runtime)))))))
 
 yam-describe-parameters (\ (context parameters index)
  (if (= index (size parameters)) nil
@@ -6293,9 +6540,12 @@ yam-describe-body (\ (group context expression state)
      (str= kind "struct")
      (if (str= (yam-type-name type) "Never")
       (# "block" (yam-describe-many group context p state 0))
-      (# "struct"
-       (# (yam-describe-type context type)
-        (yam-describe-many group context p state 0))))
+      (: definition (yam-field-definition (yam-lowering-environment context) type "struct")
+       (: fields (. 2 definition)
+        (: ordered (flatten-to-inner (yam-reorder-fields fields (yam-sort-fields fields) p 0))
+         (# "struct"
+          (# (yam-describe-type context type)
+           (yam-describe-many group context ordered state 0)))))))
      (str= kind "enum")
      (if (str= (yam-type-name type) "Never")
       (yam-describe group context (. 1 p) state)
@@ -6374,9 +6624,9 @@ yam-lower-lambda-body (\ (group context payload state)
              (# (%name "$functions") nil))))))
         (. 1 body)))))))))
 
-# "Primitives whose implementation does not depend on Yam type arguments
-   share one constant callee. It charges the usual function-entry fuel.
-   Keep the group slot so reflection can still resolve the call."
+# "Primitives that need neither type arguments nor the compiler group share
+   one constant callee. It charges the usual function-entry fuel. Keep the
+   group slot so reflection can still resolve the call."
 
 yam-lower-call-body (\ (group context payload state)
  (: request (yam-request-function context (.0 payload) (.1 payload) state)
@@ -6389,9 +6639,7 @@ yam-lower-call-body (\ (group context payload state)
       (if (nil? direct)
        (%call (%load (%load (%name "$functions") (%word (.0 request))) (%word 4))
         (yam-array-append (.0 arguments) (%name "$functions")))
-       (%call (%object direct)
-        (yam-array-append (.0 arguments)
-         (%object (yam-runtime (yam-lowering-environment context))))))
+       (%call (%object direct) (.0 arguments)))
       (.1 arguments)))))))
 
 yam-lower-switch-body (\ (group context payload state)
@@ -6510,19 +6758,20 @@ yam-compile-expression (\ (environment globals expression)
    (# (.0 lowered) functions))))
 
 yam-execute-entry (# (# "entry" "functions")
- (yam-code-sandbox (%object 1000000)
+ (%sandbox (%word 1000000)
   (%call (%name "entry") (# (%name "functions")))))
 
 yam-execute-expression (\ (environment globals expression)
  (: program (yam-compile-expression environment globals expression)
   (: entry (yam-code-function (# "$functions") (.0 program))
-   (: execution (yam-execute-entry entry (.1 program))
-    (cond (yam-equal? (.0 execution) "returned") (.1 execution)
-     (yam-equal? (.0 execution) "crashed")
-     (: payload (.1 execution)
-      (if (str= (. 1 (. 0 payload)) "String") (crash (. 1 payload))
-       (crash (# "Global initializer crashed with" (. 1 (. 0 payload)) (. 1 payload)))))
-     true (crash "Global initializer ran out of fuel"))))))
+   (: outcome (yam-execute-entry entry (.1 program))
+    (: status (load-word (. 0 outcome) 0)
+     (cond (= status 0) (. 1 outcome)
+      (= status 1)
+      (: payload (. 1 outcome)
+       (if (str= (. 1 (. 0 payload)) "String") (crash (. 1 payload))
+        (crash (# "Global initializer crashed with" (. 1 (. 0 payload)) (. 1 payload)))))
+      true (crash "Global initializer ran out of fuel")))))))
 
 # "Checking the boundary with the notebook and host
 
@@ -6533,37 +6782,36 @@ yam-execute-expression (\ (environment globals expression)
    checked compilation.
 
    Those declarations form a fixed ABI. We validate names, type parameters,
-   field types, and declaration order, rather than adding layout metadata to
+   field types, then use the existing slot layout without adding metadata to
    each value. Validation happens before executing a cell's initializers, so
    a changed builtin representation cannot cause a helper to read the wrong
    field.
 
-   The table spells out the contract in source terms. T is the canonical name
-   for a declaration's first parameter; its spelling in the notebook may
-   differ."
+   The table spells out the contract in source terms. T and E are canonical
+   parameter names; their spelling in the notebook may differ."
 
 yam-abi-canonical-substitutions (\ (parameters index substitutions)
  (if (= index (size parameters)) substitutions
   (rec parameters (+ index 1)
-   (yam-map-put substitutions (. index parameters) (yam-named-type "T")))))
+   (yam-map-put substitutions (. index parameters)
+    (yam-named-type (. index yam-abi-parameter-names))))))
 
 yam-abi-check-fields
  (\ (environment actual expected parameters substitutions index)
   (if (= index (size expected)) nil
-   (: field (. index actual)
-    (: contract (. index expected)
+   (: contract (. index expected)
+    (: slot (yam-array-find-entry actual (.0 contract) 0)
      (also
-      (assert (str= (.0 field) (.0 contract))
-       (# "ABI field order mismatch" (.0 contract)))
-      (also
-       (assert
-        (yam-equal?
-         (yam-specialize (yam-resolved-type environment (.1 field) parameters)
-          substitutions)
-         (.1 contract))
-        (# "ABI field type mismatch" (.0 contract)))
-       (rec environment actual expected parameters substitutions (+ index 1)))))
-   )))
+      (assert (>= slot 0) (# "Missing ABI field" (.0 contract)))
+      (: field (. slot actual)
+       (also
+        (assert
+         (yam-equal?
+          (yam-specialize (yam-resolved-type environment (.1 field) parameters)
+           substitutions)
+          (.1 contract))
+         (# "ABI field type mismatch" (.0 contract)))
+        (rec environment actual expected parameters substitutions (+ index 1)))))))))
 
 yam-abi-check-layout (\ (environment layout)
  (: present (yam-map-entry (yam-types environment) (.0 layout))
@@ -6636,8 +6884,7 @@ yam-compile-globals (\ (state definitions)
             (yam-environment (yam-types environment)
              (yam-functions environment)
              (yam-function-names environment)
-             (yam-map-put (yam-globals environment) (.1 definition) binding)
-             (yam-runtime environment))
+             (yam-map-put (yam-globals environment) (.1 definition) binding))
             (yam-map-put (yam-compilation-values state) index value)
             (+ index 1))
            (.1 definitions))))))))
@@ -6650,13 +6897,16 @@ yam-compile-cell-inner (\ (state source)
     (: types (yam-register-types before definitions)
      (also (yam-validate-types types definitions)
       (also (yam-validate-abi types 0)
-       (: declared (yam-register-functions (yam-environment-with-ops types) definitions)
-        (also (yam-validate-builtin-functions declared start)
-         (: environment (yam-check-function-bodies declared start)
-          (yam-compile-globals
-           (yam-compilation environment (yam-compilation-values state)
-            (yam-compilation-next state))
-           definitions)))))))))))
+       (also
+        (if (nil? (yam-map-entry (yam-types before) "Op"))
+         (yam-abi-check-layout types yam-op-layout) nil)
+        (: declared (yam-register-functions types definitions)
+         (also (yam-validate-builtin-functions declared start)
+          (: environment (yam-check-function-bodies declared start)
+           (yam-compile-globals
+            (yam-compilation environment (yam-compilation-values state)
+             (yam-compilation-next state))
+            definitions))))))))))))
 
 yam-compile-cell (# (# "state" "source")
  (%collect-garbage
@@ -6670,13 +6920,13 @@ yam-compile-children (\ (state children index)
     (cond (yam-equal? kind "code")
      (rec (yam-compile-cell state (.1 cell)) children (+ index 1))
      (yam-equal? kind "chapter")
-     (: nested (rec state (.1 (.1 cell)) 0) (rec nested children (+ index 1)))
+     (: nested (rec state (.0 (.1 cell)) 0) (rec nested children (+ index 1)))
      true (rec state children (+ index 1)))))))
 
 yam-compile-document (\ (chapter)
  (yam-compile-children
-  (yam-compilation (yam-environment nil (#) nil nil yam-runtime-without-ops) nil 0)
-  (.1 chapter)
+  (yam-compilation (yam-environment nil (#) nil nil) nil 0)
+  (.0 chapter)
   0))
 
 # "The entry point

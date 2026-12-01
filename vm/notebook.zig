@@ -248,7 +248,7 @@ pub fn serialize(allocator: Allocator, notebook: Notebook) Error![]u8 {
     return output.toOwnedSlice(allocator);
 }
 
-/// Chapter = [title, children]; Cell = [variant name, payload].
+/// Chapter = [children, title], ToolCell = [input, tool], Cell = [variant name, payload].
 pub fn encode(allocator: Allocator, heap: *Heap, chapter: Chapter) Error!Obj {
     return encodeChapter(allocator, heap, chapter, 0);
 }
@@ -261,12 +261,12 @@ fn encodeChapter(allocator: Allocator, heap: *Heap, chapter: Chapter, depth: usi
     for (chapter.children) |cell| {
         const payload = switch (cell) {
             .text, .code, .eval => |content| try heap.new_symbol(content),
-            .tool => |tool| try heap.new_inner(&.{ try heap.new_symbol(tool.tool), try heap.new_symbol(tool.input) }),
+            .tool => |tool| try heap.new_inner(&.{ try heap.new_symbol(tool.input), try heap.new_symbol(tool.tool) }),
             .chapter => |child| try encodeChapter(allocator, heap, child, depth + 1),
         };
         try children.append(allocator, try heap.new_inner(&.{ try heap.new_symbol(@tagName(cell)), payload }));
     }
-    return heap.new_inner(&.{ try heap.new_symbol(chapter.title), try heap.new_inner(children.items) });
+    return heap.new_inner(&.{ try heap.new_inner(children.items), try heap.new_symbol(chapter.title) });
 }
 fn inner(obj: Obj, length: ?usize) Error!void {
     if (!obj.is_inner() or (length != null and obj.size() != length.?)) return error.InvalidNotebookObject;
@@ -283,9 +283,9 @@ pub fn decode(allocator: Allocator, obj: Obj) Error!Notebook {
 fn decodeChapter(allocator: Allocator, obj: Obj, depth: usize) Error!Chapter {
     if (depth > max_depth) return error.NotebookTooDeep;
     try inner(obj, 2);
-    const title = try string(allocator, obj.child(0));
+    const title = try string(allocator, obj.child(1));
     try validateTitle(title);
-    const list = obj.child(1);
+    const list = obj.child(0);
     try inner(list, null);
     const children = try allocator.alloc(Cell, list.size());
     for (list.children(), children) |value, *child| {
@@ -299,7 +299,7 @@ fn decodeChapter(allocator: Allocator, obj: Obj, depth: usize) Error!Chapter {
             .tool => blk: {
                 const tool = value.child(1);
                 try inner(tool, 2);
-                break :blk .{ .tool = .{ .tool = try string(allocator, tool.child(0)), .input = try string(allocator, tool.child(1)) } };
+                break :blk .{ .tool = .{ .input = try string(allocator, tool.child(0)), .tool = try string(allocator, tool.child(1)) } };
             },
         };
     }

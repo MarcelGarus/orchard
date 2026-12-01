@@ -557,9 +557,8 @@ fn eval(self: *Self, expr: Vm.Expr, env: *Env, current_fun: Vm.Fun, fuel: *usize
         .sandbox => |sb| {
             const fuel_result = try self.eval(sb.fuel, env, current_fun, fuel);
             const fv = fuel_result.ok() orelse return fuel_result;
-            const limit_i: i64 = @bitCast(try self.expect_word(fv, "sandbox fuel"));
-            if (limit_i < 0) return self.fail("sandbox fuel limit {d} is negative.", .{limit_i});
-            const limit: usize = @intCast(limit_i);
+            const limit_word = try self.expect_word(fv, "sandbox fuel");
+            const limit = std.math.cast(usize, limit_word) orelse Vm.max_fuel;
 
             // If our cap is below the outer fuel, swap it in for the body and
             // remember the slack to restore afterward. Otherwise let the body
